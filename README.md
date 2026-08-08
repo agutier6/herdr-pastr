@@ -389,6 +389,11 @@ open = "auto"        # the default
 override it, `.pastr.local.toml` is the place — whether your server has a screen
 is a fact about the machine, not about the repo.
 
+Link urls must be `http://` or `https://`, and may not contain control or
+bidirectional-override characters. `.pastr.toml` is a committed file that travels
+with a repo you might have cloned from anywhere, so pastr will not hand an
+arbitrary string to your operating system's URL handler.
+
 ### `[hooks]`
 
 Only needed when ports alone aren't enough — bringing up Docker, seeding a

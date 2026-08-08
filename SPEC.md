@@ -47,6 +47,13 @@ by an untracked `.pastr.local.toml` (§4.7).
 
 ### Prior art
 
+`persiyanov/herdr-reviewr` is the most useful reference: a mature Rust Herdr
+plugin (v0.30.1) with a spec-driven repo much like this one. It independently
+arrived at §15's download-prebuilt-with-source-fallback build, and several of its
+hard-won details are adopted below and credited where they appear. Read
+`herdr/install.sh`, `src/browser.rs`, and `specs/markdown.md` before building the
+corresponding parts of pastr.
+
 `qdentity/herdr-worktree-lifecycle` solves item 2 alone and is worth reading —
 its repo-owned-wrapper ABI and its rule that *identity derives from the worktree
 path, not the branch* are both correct and are adopted here. Nothing in the
@@ -163,7 +170,8 @@ command = ["bin/pastr", "action"]    # which action arrives in HERDR_PLUGIN_ACTI
 id = "runner"
 title = "pastr"
 placement = "split"            # overlay | popup | split | tab | zoomed
-command = ["bin/pastr", "pane"]
+# Absolute, unlike the entries above: pane cwd is NOT the plugin root. See below.
+command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/pastr\" pane"]
 width  = "80%"                 # cells (number) or percent (string)
 height = "80%"
 ```
@@ -184,6 +192,26 @@ one of §3.1's machine-wide no-op invocations — is not needed.
 The corollary matters for §6: because cwd defaults to the plugin root, a hook
 spawned without an explicit cwd inherits it. That is precisely the bug §6 avoids
 by setting cwd to the worktree.
+
+**Two exceptions, from `herdr-reviewr`'s manifest and installer.** Both are that
+plugin's documented experience across 30 releases rather than something measured
+here, and both should be treated as true until contradicted:
+
+- **`[[panes]]` commands do not get plugin-root cwd.** Its manifest comment reads
+  *"the pane's cwd is the repo under review (not the plugin root) and the binary
+  isn't on PATH"*, and it therefore uses
+  `command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/herdr-reviewr\""]`.
+  §7.2 adopts the same form. The shell fork is irrelevant there — a pane is a
+  long-lived interactive thing, not one of §3.1's hot-path no-ops.
+- **`[[build]]` commands may not receive the runtime environment at all.** Its
+  installer resolves the plugin root from *the script's own location* rather than
+  `$HERDR_PLUGIN_ROOT`, noting "build commands may not receive the runtime env."
+  §15 adopts this.
+
+`[[events]]` and `[[actions]]` keep the bare relative form: actions are measured
+above, and reviewr's `[[events]]` entry uses the identical
+`["bash", "herdr/pane.sh", …]` shape as its actions, which only works with
+plugin-root cwd.
 
 ### 2.4 The constraint that shapes the design
 
@@ -612,6 +640,9 @@ Each with its own message, each with its own test (§12).
 - `agent`, where given, is one of §2.8's 21 kinds.
 - `send` is `"when-idle"` or `"now"`; `target` is `"new"` or `"focused"`.
 - At most one link is `primary`.
+- Every `[links]` url passes §7.6's guard: `http`/`https` only, nothing after the
+  scheme empty, no control or bidirectional-override characters. Checked again at
+  open time, since §4.3 can compose a url from parts.
 - Interpolation resolves: no cycles, no undefined references (§4.3).
 - Hook paths resolve relative to the worktree root and must be executable; a
   declared-but-missing hook is an error, not a silent skip.
@@ -946,6 +977,11 @@ herdr plugin pane open --plugin ai.artu.pastr --entrypoint runner \
   --env PASTR_SCRIPT=<name> --env WEB_PORT=… --env WEB_URL=… …
 ```
 
+Note the manifest's `[[panes]]` entry uses the absolute
+`sh -c 'exec "$HERDR_PLUGIN_ROOT/bin/pastr" pane'` form rather than the bare
+relative path used by events and actions, because pane cwd is not the plugin
+root (§2.3).
+
 `pastr pane` reads `PASTR_SCRIPT`, resolves the entry, and **replaces itself**
 via `CommandExt::exec`, so the pane *is* the process — signals, exit codes, and
 Ctrl-C behave as expected and Herdr's own pane lifecycle applies, with no
@@ -1026,10 +1062,20 @@ actually accepts a connection. Conductor scrapes output and guesses, which is
 why it offers the wrong app; pastr knows *which* port because the repo named it,
 and *when* because it probed.
 
-**OSC 8 does not work — measured.** Herdr's terminal consumes the sequence
-cleanly, with no raw escape codes leaking into the output, but renders no link
-affordance. Parsed and discarded, not unsupported. There is therefore no
-hyperlink path available, and the banner is plain text.
+**OSC 8 does not work — measured, and independently confirmed.** Herdr's terminal
+consumes the sequence cleanly, with no raw escape codes leaking into the output,
+but renders no link affordance: parsed and discarded, not unsupported.
+`herdr-reviewr` reached the same conclusion and states it as a spec rule —
+*"No terminal hyperlink escapes (OSC 8). A link acts through the click, never the
+emitted text."* There is no hyperlink path, and the banner is plain text.
+
+**Why pastr cannot have a clickable banner at all**, where reviewr can. reviewr's
+clickable `status #226 ↗` chip works because reviewr *owns* its pane: it runs a
+TUI, captures mouse events, and calls its own opener on click. pastr's banner is
+printed into a pane that then runs **the user's** command — `pnpm dev` owns that
+terminal, and pastr is not there to receive a click. Clickability would require
+pastr to become a persistent TUI wrapping every script, which is a different and
+much larger product. `pastr.open` is the deliberate answer instead.
 
 **Print full URLs, not abbreviated ports** — `http://localhost:3110`, not
 `:3110`. Herdr draws its own cells into the user's real terminal, and terminals
@@ -1053,6 +1099,25 @@ at all (§8), so it is configurable:
 display — without requiring anyone to configure it. `.pastr.local.toml` is the
 right home for an override, since "my server is remote" is a property of the
 machine, not of the repo.
+
+Probe for the opener on `PATH` and take the first that exists — `open`, then
+`xdg-open` — and error clearly when neither is present rather than failing
+silently. This mirrors `herdr-reviewr`'s `src/browser.rs`.
+
+**Guard the URL before it reaches the opener.** This is not optional, and it is
+the one place pastr handles genuinely untrusted input: `[links]` urls come from a
+repo's committed `.pastr.toml`, so cloning a repository and invoking
+`pastr.open` would otherwise hand an arbitrary string to the operating system's
+URL handler. Adopt reviewr's `openable_url` rule:
+
+- `http://` or `https://` only, case-insensitive, with something after the
+  scheme. No `javascript:`, no `file:///`, no `ftp://`.
+- Reject any control character or bidirectional override anywhere in the URL. A
+  destination the display would sanitize must never open as different bytes —
+  otherwise a link rendered as `https://safe.example` can open somewhere else.
+
+The guard runs at open time, not only at validation time, since interpolation
+(§4.3) can compose a URL from parts.
 
 ---
 
@@ -1263,10 +1328,11 @@ Recorded so they are not silently re-litigated:
 - **IPv6 probing.** §5.4 binds `0.0.0.0` only. A service listening *solely* on
   the IPv6 wildcard would go undetected on macOS, where `v6only` defaults on. No
   known consumer; revisit if one appears.
-- **OSC 52 clipboard.** Copying a link to the client's clipboard would be the
-  remote-friendly complement to §7.6, and unlike OSC 8 it is a different escape
-  entirely, so Herdr may well support it. Untested. Worth ten seconds when
-  someone next has a pane open.
+- **Clipboard.** Copying a link would be the remote-friendly complement to §7.6.
+  `herdr-reviewr` does it by probing `pbcopy` / `wl-copy` / `xclip` / `xsel` on
+  `PATH`, and lists OSC 52 as roadmap rather than shipped — so nobody has
+  established whether Herdr passes that escape through. Both paths are open;
+  neither is needed yet.
 - **Publishing to the marketplace** — tag the repo `herdr-plugin` when it works.
 
 ---
@@ -1324,14 +1390,26 @@ tests/          integration tests, incl. the real-subprocess contention test
 
 **`scripts/build.sh`**, the `[[build]]` command:
 
-1. Detect the host target triple.
-2. Download the release asset matching the manifest `version` for that triple,
-   and verify its checksum.
-3. On any failure, fall back to `cargo build --release --locked` and copy the
+1. **Resolve the plugin root from the script's own location**, not from
+   `$HERDR_PLUGIN_ROOT` — `herdr-reviewr`'s installer notes that build commands
+   may not receive the runtime environment, and it is the one context where that
+   variable cannot be relied on.
+2. Read the version from `herdr-plugin.toml` so a checkout always pulls its own
+   matching release tag.
+3. Detect the host target triple from `uname -s` / `uname -m`.
+4. Download the release asset and its checksum sidecar, and verify.
+   **Retry, including on 404** — GitHub's release-asset CDN is eventually
+   consistent and can 404 for minutes after a release publishes, so an install
+   immediately after a release fails spuriously without it. This one cost reviewr
+   a bug report; take it for free.
+5. On any failure, fall back to `cargo build --release --locked` and copy the
    result to `bin/pastr`.
-4. If neither path succeeds, fail loudly with an actionable message naming both
+6. If neither path succeeds, fail loudly with an actionable message naming both
    what it tried to download and what toolchain it looked for. Never
    half-install.
+
+`herdr-reviewr` ships exactly this shape and has for 30 releases, which is the
+strongest evidence available that §3.2's distribution cost is manageable.
 
 **`release.yml`** builds four targets on tag: `aarch64-apple-darwin`,
 `x86_64-apple-darwin`, `aarch64-unknown-linux-musl`, `x86_64-unknown-linux-musl`.
