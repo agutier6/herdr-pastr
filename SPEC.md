@@ -712,22 +712,26 @@ forwarding the same port shadows the Docker forward, and every connection to
 that port hangs — presenting as an unexplained timeout, far from its cause.
 
 The mechanism is narrower than "loopback binds always succeed," and the
-difference decides the implementation. Measured on macOS 25.5 (Darwin), holding
-a listener on `0.0.0.0` and then probing:
+difference decides the implementation. Holding a listener on `0.0.0.0` and then
+probing, measured on both target platforms:
 
-| Probe address | Probe `SO_REUSEADDR` | Result |
-|---|---|---|
-| `127.0.0.1` | **on** | **reports free** ← the bug |
-| `127.0.0.1` | off | busy |
-| `0.0.0.0` | on | busy |
-| `0.0.0.0` | off | busy |
+| Probe address | Probe `SO_REUSEADDR` | macOS 25.5 | Linux 6.12 |
+|---|---|---|---|
+| `127.0.0.1` | **on** | **reports free** ← the bug | busy |
+| `127.0.0.1` | off | busy | busy |
+| `0.0.0.0` | on | busy | busy |
+| `0.0.0.0` | off | busy | busy |
 
-Loopback shadowing requires `SO_REUSEADDR` **on the probing socket**. This is
-BSD semantics: macOS permits `SO_REUSEADDR` to bind a specific address beneath a
-held wildcard, where Linux does not. Either half of the rule above is therefore
-sufficient on its own; both together are deliberate redundancy, because the flag
-is set by default in some runtimes (libuv, hence Node) and not others
-(`std::net::TcpListener::bind`).
+Loopback shadowing requires `SO_REUSEADDR` **on the probing socket**, and happens
+only on macOS. This is BSD semantics: macOS permits `SO_REUSEADDR` to bind a
+specific address beneath a held wildcard. Linux refuses in every combination
+tested, including with the flag set on both holder and prober.
+
+Either half of the rule is therefore sufficient on its own, and on Linux neither
+is needed at all. Both together are deliberate redundancy, because the flag is
+set by default in some runtimes (libuv, hence Node) and not others
+(`std::net::TcpListener::bind`) — and because the platform where it matters is
+the one most development happens on.
 
 The reverse case also holds: a listener on a *specific* address makes a
 subsequent `0.0.0.0` bind fail. That is what makes the wildcard probe strictly
