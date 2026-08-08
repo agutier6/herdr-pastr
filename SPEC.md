@@ -131,6 +131,10 @@ Two consequences worth internalising:
 
 ### 2.3 Manifest
 
+The file is **`herdr-plugin.toml`**, at the plugin root. No other name is
+accepted — linking a directory without it fails with `plugin_manifest_not_found`,
+and `plugin.toml` / `manifest.toml` / `herdr.toml` are all rejected.
+
 ```toml
 id = "ai.artu.pastr"          # ASCII letters, digits, dot, colon, underscore, hyphen
 name = "pastr"
@@ -165,6 +169,21 @@ height = "80%"
 ```
 
 Every section also accepts an optional `platforms` override.
+
+**Relative `command` paths resolve against the plugin root, and cwd is set to
+the plugin root.** Verified by linking a probe plugin with three actions whose
+commands were `bin/probe.sh`, `./bin/probe.sh`, and
+`sh -c 'exec "$HERDR_PLUGIN_ROOT/bin/probe.sh"'`. All three ran, all three with
+`argv[0]` absolutized to `<plugin_root>/bin/probe.sh` and `pwd` at
+`<plugin_root>`.
+
+So `command = ["bin/pastr", "hook"]` works exactly as written above, and the
+`sh -c` wrapper that would otherwise be required — costing a shell fork on every
+one of §3.1's machine-wide no-op invocations — is not needed.
+
+The corollary matters for §6: because cwd defaults to the plugin root, a hook
+spawned without an explicit cwd inherits it. That is precisely the bug §6 avoids
+by setting cwd to the worktree.
 
 ### 2.4 The constraint that shapes the design
 
@@ -206,6 +225,19 @@ Do not fight the constraint itself; v1 of the plugin API will not bend.
 
 There is no Herdr-managed plugin storage API in v1. `HERDR_PLUGIN_STATE_DIR` is
 a plain directory Herdr creates and otherwise ignores.
+
+Observed values on macOS, for a plugin with id `<id>`:
+
+```
+HERDR_PLUGIN_STATE_DIR   ~/.local/state/herdr/plugins/<id>
+HERDR_PLUGIN_CONFIG_DIR  ~/.config/herdr/plugins/config/<id>
+HERDR_BIN_PATH           ~/.local/bin/herdr
+```
+
+Both directories are created at link time and **survive `plugin unlink`** —
+Herdr does not garbage-collect them, so a reinstall inherits whatever was there
+before. For pastr that is the behavior we want, since the port ledger should
+outlive a plugin upgrade, but it is worth knowing rather than discovering.
 
 ### 2.6 CLI surface pastr calls
 
@@ -652,7 +684,9 @@ matters.
 ### 5.3 Locking
 
 **Herdr runs plugin hooks asynchronously and concurrently.** Two
-`herdr worktree create` calls in flight will race.
+`herdr worktree create` calls in flight will race. Observed directly during the
+§2.3 probe: three actions invoked back to back interleaved their output *within*
+a single append-mode file, line by line.
 
 There are **two locks**, at two scopes, and they need different staleness rules.
 Both are atomic `mkdir` of a directory — portable, works on macOS without
@@ -1217,12 +1251,10 @@ Recorded so they are not silently re-litigated:
 
 Each step ends somewhere useful.
 
-1. **Skeleton** — manifest, `herdr plugin link`, an event hook that logs and
-   exits. Proves the plumbing end to end. Two platform unknowns to settle here,
-   before anything depends on the answers: how Herdr resolves a **relative**
-   `command` path in the manifest (against `HERDR_PLUGIN_ROOT`, or cwd), and
-   whether `herdr plugin link` runs `[[build]]` at all or expects the artifact to
-   exist already.
+1. **Skeleton** — `herdr-plugin.toml`, `herdr plugin link`, an event hook that
+   logs and exits. Proves the plumbing end to end. The two platform unknowns that
+   used to sit here are settled: see §2.3 for path resolution and §15 for build
+   behavior on link.
 2. **Config** — parse `.pastr.toml`, merge `.pastr.local.toml` (§4.7), validate
    (§4.8); the §3.1 no-op rule and its action exception.
 3. **Env resolver** — §4.3 interpolation: dependency ordering, cycles, undefined
@@ -1289,5 +1321,9 @@ Note that §2.5's "never write to `HERDR_PLUGIN_ROOT`" is a **runtime** rule.
 exists for — it is where `npm ci` would have put `node_modules`. The rule that
 still binds: no logs, no ledger, no runtime state there, ever.
 
-For development, `cargo build --release` and `herdr plugin link .` — subject to
-the §14 step-1 question of whether `link` runs `[[build]]` at all.
+**`herdr plugin link` does not run `[[build]]`** — verified; only
+`herdr plugin install` does. The development loop is therefore
+`cargo build --release`, place the binary at `bin/pastr`, then
+`herdr plugin link .`. Forgetting the build yields a plugin whose commands fail
+to exec rather than anything self-explanatory, so a `make dev` doing both is
+worth having from day one.
