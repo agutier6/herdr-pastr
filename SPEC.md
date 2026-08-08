@@ -126,26 +126,26 @@ description = "..."
 platforms = ["macos", "linux"]
 
 [[build]]                      # runs at `herdr plugin install` only; no runtime context
-command = ["npm", "ci", "--omit=dev"]
+command = ["./scripts/build.sh"]     # see §15
 
 [[startup]]                    # once per enabled plugin, after session restore; async
-command = ["node", "dist/startup.js"]
+command = ["bin/pastr", "startup"]
 
 [[events]]
 on = "worktree.created"
-command = ["node", "dist/hook.js"]
+command = ["bin/pastr", "hook"]
 
 [[actions]]
 id = "dev"
 title = "Run dev"
 contexts = ["workspace"]
-command = ["node", "dist/action.js"]
+command = ["bin/pastr", "action"]    # which action arrives in HERDR_PLUGIN_ACTION_ID
 
 [[panes]]
 id = "runner"
 title = "pastr"
 placement = "split"            # overlay | popup | split | tab | zoomed
-command = ["node", "dist/pane.js"]
+command = ["bin/pastr", "pane"]
 width  = "80%"                 # cells (number) or percent (string)
 height = "80%"
 ```
@@ -214,7 +214,7 @@ Five modules, each independently testable, none aware of any specific project.
     ┌─────────────────┼──────────────────┐
     │ [[events]]      │ [[actions]]      │ [[panes]]
     ▼                 ▼                  ▼
-  hook.js          action.js           pane.js
+ pastr hook       pastr action        pastr pane
     │                 │                  │
     └────────┬────────┴──────────────────┘
              ▼
@@ -252,15 +252,34 @@ noisy or slow in unrelated repos will be uninstalled.
 
 ### 3.2 Language
 
-**TypeScript on Node 24**, compiled to `dist/`, zero runtime dependencies.
+**Rust** — one binary with subcommands, no interpreter, no runtime dependencies.
 
-Rationale: Herdr spawns a fresh process per event, so startup cost matters more
-than throughput — Node is fine at ~40 ms. The allocator needs JSON, atomic file
-ops, and socket binding; Node's stdlib covers all three, where Bash would need
-`jq` plus `flock` (absent on stock macOS) plus fragile quoting. `[[build]]` runs
-`npm ci` at install. A TOML parser is the only real dependency question — either
-vendor a small one or use `node:util`'s parser if available at the target
-version; do not add a runtime `node_modules` if avoidable.
+Rationale: Herdr spawns a fresh process per event, and §3.1 means the
+overwhelming majority of those spawns are `stat(".pastr.toml") → ENOENT →
+exit 0` for repos that have nothing to do with pastr. A compiled binary makes
+that no-op cost ~1–3 ms rather than the ~40 ms an interpreter start costs.
+
+Two further arguments decided it over TypeScript:
+
+- **No interpreter to locate.** `command = ["node", …]` resolves against the
+  PATH the Herdr *server* was spawned with, not the user's shell. Node installed
+  via nvm lives under `~/.nvm/versions/…`, and §8's remote Linux server may have
+  no Node at all. A self-contained binary raises no such question.
+- **The lock is the hard part, and RAII fits it.** §5.3 requires a lock released
+  on every exit path. `Drop` runs on early return, `?`-propagation, and panic
+  alike, where `try`/`finally` must be threaded through each branch by hand.
+
+There is also a defect this choice avoids by construction. §5.4 requires the
+probe socket to leave `SO_REUSEADDR` unset — and libuv, and therefore Node, sets
+it by default on every listening socket. `std::net::TcpListener::bind` sets no
+such flag.
+
+The cost is that `[[build]]` can no longer assume a toolchain on the installing
+machine; §15 covers how the binary is produced and distributed.
+
+Dependencies compile in and stay boring: `serde`, `serde_json`, `toml`, `sha2`,
+`libc`. No async runtime — the §10 hook timeout is a thread plus `recv_timeout`,
+and `libc` supplies only the process-group kill that `std` cannot express.
 
 ---
 
@@ -324,6 +343,11 @@ Validation rules:
 - `block_size >= 1`; every `[ports.names]` offset must be `>= 0` and `< block_size`.
 - Two names may not share an offset.
 - `range.end - range.start` must admit at least one block.
+- `range.start >= 1024`. A privileged port fails the §5.4 probe with `EACCES`,
+  which is conservatively read as busy — so without this rule an unprivileged
+  server would report "range exhausted" for what is really a permissions
+  problem.
+- `range.end <= 65535`.
 - `slot` must be one of the fixed slots in §7, and unique across scripts.
 - Hook paths are resolved relative to the worktree root and must be executable;
   a declared-but-missing hook is an error, not a silent skip.
@@ -350,8 +374,16 @@ PASTR_ID = <sanitized repo_name>_<sha256(realpath(worktree))[0..8]>
 Stable across port reallocation, across branch rename, across server restart.
 Two paths that sanitize to the same name still differ by hash.
 
-Use the **lexical realpath** of the worktree, resolved once and stored, so a
-symlinked home directory does not produce two identities for one worktree.
+Resolve the worktree path with **`fs::canonicalize`** once and store the result,
+so a symlinked home directory does not produce two identities for one worktree.
+
+`canonicalize` requires the path to exist, and on `worktree.removed` the
+directory is frequently gone already. The key derived at teardown would then
+fail to match the key stored at creation, §5.6's release would find nothing, and
+the block would leak — the exact outcome §5.6 calls worse than an orphaned
+container. The ledger therefore stores **both** the canonical path and the path
+as first seen. Lookup tries the canonical form, then falls back to matching a
+lexically-normalized original.
 
 ### 5.2 The ledger
 
@@ -381,59 +413,144 @@ read it back for logic.
 ### 5.3 Locking
 
 **Herdr runs plugin hooks asynchronously and concurrently.** Two
-`herdr worktree create` calls in flight will race. The allocator must therefore:
+`herdr worktree create` calls in flight will race.
 
-- Hold an exclusive lock across the entire read-modify-write of the ledger.
-  Use atomic `mkdir` of `$HERDR_PLUGIN_STATE_DIR/ports.lock.d` — portable, works
-  on macOS without `flock`, and self-evidently atomic. Record the holder's pid
-  and an ISO timestamp inside it.
-- Break a lock older than 60 s (a crashed hook must not wedge every future
-  worktree), logging loudly when it does.
-- Write the ledger via write-temp-then-`rename`, so a crash mid-write cannot
-  leave a truncated JSON file.
-- Serialize *per worktree path* around the whole hook, not just the ledger, so a
-  `created` and an `opened` for the same worktree cannot interleave.
+There are **two locks**, at two scopes, and they need different staleness rules.
+Both are atomic `mkdir` of a directory — portable, works on macOS without
+`flock`, and self-evidently atomic. Both record the holder's pid, an ISO
+timestamp, and a unique token in an `owner.json` inside.
+
+| | Ledger lock | Worktree lock |
+|---|---|---|
+| Path | `$STATE/ports.lock.d` | `$STATE/wt.<id>.lock.d` |
+| Held across | the read-modify-write of `ports.json` | the entire hook |
+| Duration | milliseconds | up to `timeout_ms` (default 15 min) |
+| Considered stale | after 60 s | when the holder pid is dead; `timeout_ms` + margin as backstop |
+
+The 60-second break **must not** apply to the worktree lock: a legitimate setup
+hook bringing up a Docker stack for four minutes would have its lock broken out
+from under it. That lock checks holder liveness with `kill(pid, 0)` → `ESRCH`
+instead, and falls back to a time bound only as a backstop.
+
+Lock ordering is invariant — **worktree lock first, ledger lock inside**, never
+the reverse.
+
+Three details that the bare `mkdir` sketch leaves open, each of which is a real
+bug if unhandled:
+
+- **Breaking a stale lock races.** Two processes both judge a lock stale, both
+  remove the directory, one creates its own, and the other's removal deletes the
+  *winner's* fresh lock. Break by **renaming** the stale directory to a unique
+  name instead: `rename` is atomic, so exactly one racer wins, and the loser's
+  rename fails with `ENOENT` and simply retries `create_dir`. The winner then
+  deletes what it renamed away. Log loudly either way.
+- **A guard must not delete a lock it no longer owns.** If a hook overran and its
+  lock was legitimately broken, its `Drop` would otherwise delete the *new*
+  holder's lock. The guard reads the token back and removes only on a match,
+  logging loudly on mismatch.
+- **Staleness reads the directory's mtime, not `owner.json`.** There is a window
+  after `mkdir` in which the metadata file does not exist yet; the directory's
+  own mtime is set atomically at creation. `owner.json` is for diagnostics and
+  the token check.
+
+`Drop` releases on every ordinary exit path, including panic. A `SIGKILL` still
+leaks the directory, which is what the staleness break exists for.
+
+The ledger is written via write-temp-then-`rename`, with the temp file in the
+same directory (`rename` is atomic only within a filesystem) and an `fsync` of
+the file before the rename, so a crash mid-write cannot leave truncated JSON.
 
 ### 5.4 Probing a port
 
 A ledger entry is not proof a port is free — something outside Herdr may have
 taken it while the worktree was closed. Before confirming a block, probe it.
 
-> **Probe by binding `0.0.0.0`, not `127.0.0.1`.**
+> **Bind `0.0.0.0`, with `SO_REUSEADDR` off.** Treat `EADDRINUSE` as busy, and
+> treat *any* other bind error as busy too. Probe TCP; UDP is out of scope.
 
-On macOS, binding `127.0.0.1:P` **succeeds** even when Docker is already
-forwarding `0.0.0.0:P`. The loopback bind then shadows the Docker forward and
-every connection to that port hangs — a failure that presents as an
-unexplained timeout, far from its cause. A `127.0.0.1` probe would report such a
-port free. Bind `0.0.0.0` with `SO_REUSEADDR` **off** and treat `EADDRINUSE` as
-busy. Probe TCP; UDP is out of scope.
+The failure this prevents: a loopback bind that succeeds while Docker is already
+forwarding the same port shadows the Docker forward, and every connection to
+that port hangs — presenting as an unexplained timeout, far from its cause.
+
+The mechanism is narrower than "loopback binds always succeed," and the
+difference decides the implementation. Measured on macOS 25.5 (Darwin), holding
+a listener on `0.0.0.0` and then probing:
+
+| Probe address | Probe `SO_REUSEADDR` | Result |
+|---|---|---|
+| `127.0.0.1` | **on** | **reports free** ← the bug |
+| `127.0.0.1` | off | busy |
+| `0.0.0.0` | on | busy |
+| `0.0.0.0` | off | busy |
+
+Loopback shadowing requires `SO_REUSEADDR` **on the probing socket**. This is
+BSD semantics: macOS permits `SO_REUSEADDR` to bind a specific address beneath a
+held wildcard, where Linux does not. Either half of the rule above is therefore
+sufficient on its own; both together are deliberate redundancy, because the flag
+is set by default in some runtimes (libuv, hence Node) and not others
+(`std::net::TcpListener::bind`).
+
+The reverse case also holds: a listener on a *specific* address makes a
+subsequent `0.0.0.0` bind fail. That is what makes the wildcard probe strictly
+more conservative than a loopback one, and it is the property §12 tests.
 
 ### 5.5 Claim algorithm
 
 ```
 claim(worktreePath, cfg) -> Block
   lock:
-    prune()                                  # drop entries whose path no longer exists
+    prune()                                  # drop entries whose path is gone
     existing = ledger[worktreePath]
-    if existing and existing.size == cfg.block_size and free(existing.base):
+    if existing and existing.size == cfg.block_size
+                and in_range(existing, cfg) and free(existing.base):
         return existing                      # fast path, the common case
     if existing:
-        log("reallocating: block N is no longer free")
-    taken = { every base in ledger except worktreePath }
+        log("reallocating: block N is no longer usable")
+    others = { every block in ledger except worktreePath }
     for base in range(cfg.start, cfg.end, cfg.block_size):
-        if base in taken: continue
+        if base + cfg.block_size - 1 > cfg.end: break
+        if overlaps(base, cfg.block_size, others): continue
         if not free(base): continue          # every port in [base, base+size)
         ledger[worktreePath] = { base, size, id, repo_key, repo_root, branch, claimed_at }
         commit()
         return block
-    fail("no free port block in <start>-<end>")
+    fail("no free port block in <start>-<end>; <n> live blocks")
 ```
+
+**Compare intervals, not bases.** `block_size` comes from each repo's own
+committed `.pastr.toml`, and one ledger holds entries from every repo on the
+machine, so blocks differ in size. Repo A holding `[3100, 3110)` does not stop a
+repo with `block_size = 4` from landing on base 3104 — that equals no existing
+base, yet `[3104, 3108)` sits inside A's block. The probe only catches this when
+A's services happen to be running; if A is merely closed, two worktrees are
+silently assigned overlapping ports and collide much later. So
+`overlaps(base, size, others)` is `base < b + s && b < base + size`, and the
+grid stepping is kept only because it makes allocation tidy and deterministic.
+
+The scan always ascends from `range.start`, so allocation is lowest-free-first
+and reproducible under test.
+
+`in_range` is not redundant: `range` lives in a committed file the repo can edit
+between one open and the next, so a recorded block can fall outside the
+configured range without anything else changing.
 
 `free(base)` probes **every** port in the block, not just the first.
 
 `prune()` handles worktrees removed outside Herdr (`git worktree remove` in a
 plain shell), which never fire `worktree.removed`. Without it the ledger leaks
-blocks until the range is exhausted.
+blocks until the range is exhausted. It must **distinguish "gone" from
+"unreadable"**: an existence check reports false for permission errors, I/O
+errors, and unmounted network paths alike, and pruning on any of those silently
+releases a live worktree's block. Prune only on `NotFound` from
+`symlink_metadata`; leave the entry alone on every other error.
+
+If `ports.json` is present but unparseable, rename it to
+`ports.json.corrupt.<ts>`, notify, and continue from an empty ledger. Failing
+hard would wedge every worktree on the machine until a human deleted the file.
+Recovering from empty is safe precisely because `claim()` probes: a block whose
+services are running is detected as busy, and a block whose services are down
+was free to reassign anyway. A `version` other than `1`, by contrast, is a hard
+error — do not guess at a format from the future.
 
 ### 5.6 Reclamation
 
@@ -523,9 +640,10 @@ herdr plugin pane open --plugin ai.artu.pastr --entrypoint runner \
   --env PASTR_SCRIPT=<name> --env PASTR_PORT_BASE=… --env DASHBOARD_PORT=… …
 ```
 
-`pane.js` reads `PASTR_SCRIPT`, resolves the command from `.pastr.toml`, and
-`exec`s it so the pane *is* the process — signals, exit codes, and Ctrl-C behave
-as the user expects, and Herdr's own pane lifecycle applies.
+`pastr pane` reads `PASTR_SCRIPT`, resolves the command from `.pastr.toml`, and
+**replaces itself** via `CommandExt::exec` so the pane *is* the process — signals,
+exit codes, and Ctrl-C behave as the user expects, and Herdr's own pane lifecycle
+applies. No supervising parent is left behind.
 
 Keybindings are user config, documented in the README, not shipped:
 
@@ -598,8 +716,15 @@ that `herdr plugin install` will overwrite.
 | Recorded block stolen while closed | reallocate, log the change, run `reopen` |
 | Worktree removed outside Herdr | `prune()` reclaims on next claim |
 | Hook exceeds `timeout_ms` | kill the process group, notify, mark failed |
-| Concurrent creates | lock serialises; both get distinct blocks |
-| Stale lock (crashed hook) | broken after 60 s, logged loudly |
+| Concurrent creates | lock serialises; both get distinct, non-overlapping blocks |
+| Stale ledger lock (crashed hook) | broken after 60 s by atomic rename, logged loudly |
+| Stale worktree lock | broken when the holder pid is dead; **never** on the 60 s rule |
+| Lock broken out from under a slow hook | token mismatch on release; guard declines to delete, logs loudly |
+| Corrupt `ports.json` | quarantine to `ports.json.corrupt.<ts>`, notify, rebuild from empty |
+| Ledger `version` != 1 | hard error; do not guess at a future format |
+| Worktree path unreadable but not missing | keep the entry; prune only on `NotFound` |
+| Worktree already deleted at `removed` | `canonicalize` fails; fall back to the stored original path |
+| Repo edits `range` between opens | recorded block falls out of range, reallocate |
 | Teardown fails | release the ledger entry anyway, report the failure |
 | `branch` is null | proceed; identity does not depend on it |
 | `already_open: true` on `opened` | skip the hook |
@@ -653,16 +778,32 @@ reporting-platform changes land there.
 
 The plugin must be testable without a live Herdr server, because CI has none.
 
-- **Allocator (unit, the bulk of the value).** Inject the filesystem and the port
-  probe. Cover: fast path; reallocation when the block is stolen; exhaustion;
-  `prune()`; lock contention between two concurrent claims; stale-lock breaking;
-  torn-write recovery.
-- **Probe (unit, real sockets).** Bind `0.0.0.0:P`, assert the probe reports
-  busy. **Then bind `127.0.0.1:P` and assert the probe still reports busy** —
-  this is the macOS Docker-shadowing case from §5.4 and the regression most
-  likely to slip back in.
+- **Allocator (unit, the bulk of the value).** Inject the **port probe** — a fake
+  over a set of busy ports lets exhaustion, reallocation, and overlap cases run
+  without binding hundreds of real sockets. Do **not** inject the filesystem: use
+  a real temp directory. `mkdir` and `rename` atomicity is precisely what is
+  under test, and a mock filesystem would only assert that the mock behaves like
+  the mock. Cover: fast path; reallocation when the block is stolen;
+  reallocation when `range` changed under a recorded block; overlapping blocks of
+  differing `block_size`; exhaustion; `prune()` on a missing path *and* its
+  refusal to prune on an unreadable one; stale-lock breaking; corrupt-ledger
+  quarantine; torn-write recovery.
+- **Lock contention (integration, real subprocesses).** Spawn N copies of the
+  actual binary — `env!("CARGO_BIN_EXE_pastr")` — against one temp state dir and
+  assert every block is distinct and non-overlapping. Threads will not do: they
+  share a pid, which defeats the liveness check the worktree lock depends on.
+- **Probe (unit, real sockets).** Note that §12's obvious test does not
+  discriminate: with `SO_REUSEADDR` off, holding `127.0.0.1:P` and asserting the
+  probe reports busy passes for a *wrong* loopback-probing implementation too.
+  Three tests that do discriminate:
+  1. Hold `0.0.0.0:P`; assert busy. Catches gross breakage.
+  2. Hold a **specific, non-loopback** address; assert busy. A `127.0.0.1` probe
+     reports free here; only a wildcard probe catches it. This is the test that
+     pins the address choice.
+  3. Assert the §5.4 matrix itself, so a future OS change in these semantics
+     surfaces as a failed test rather than a silent regression.
 - **Config (unit).** Every validation rule in §4, each with its own message.
-- **Hook dispatch (integration, no server).** Run `hook.js` with a synthetic
+- **Hook dispatch (integration, no server).** Run `pastr hook` with a synthetic
   `HERDR_PLUGIN_EVENT_JSON` against a temp worktree and a temp state dir; assert
   the environment handed to the hook matches §6 exactly.
 - **No-op guarantee.** A worktree with no `.pastr.toml` produces zero output,
@@ -693,7 +834,11 @@ Recorded so they are not silently re-litigated:
 Each step ends somewhere useful.
 
 1. **Skeleton** — manifest, `herdr plugin link`, an event hook that logs and
-   exits. Proves the plumbing end to end.
+   exits. Proves the plumbing end to end. Two platform unknowns to settle here,
+   before anything depends on the answers: how Herdr resolves a **relative**
+   `command` path in the manifest (against `HERDR_PLUGIN_ROOT`, or cwd), and
+   whether `herdr plugin link` runs `[[build]]` at all or expects the artifact to
+   exist already.
 2. **Config** — parse and validate `.pastr.toml`; the §3.1 no-op rule; full
    validation tests.
 3. **Allocator** — ledger, lock, probe, claim, prune. The `0.0.0.0` probe test
@@ -705,3 +850,46 @@ Each step ends somewhere useful.
 8. **README** — install, `.pastr.toml` reference, keybinding examples, the ABI.
 
 Steps 1–4 are the product. 5–8 make it pleasant.
+
+---
+
+## 15. Producing and distributing the binary
+
+§3.2's one real cost: `[[build]]` cannot assume a Rust toolchain on the
+installing machine. `herdr plugin install OWNER/REPO` clones the repo and then
+runs `[[build]]`, so the build step has to be able to *acquire* a binary, not
+only compile one.
+
+```
+src/            main.rs, config.rs, event.rs, runner.rs, report.rs, herdr.rs
+src/alloc/      lock.rs, ledger.rs, probe.rs, claim.rs
+scripts/build.sh
+bin/pastr       produced by build.sh; gitignored
+tests/          integration tests, incl. the real-subprocess contention test
+.github/workflows/release.yml
+```
+
+**`scripts/build.sh`**, the `[[build]]` command:
+
+1. Detect the host target triple.
+2. Download the release asset matching the manifest `version` for that triple,
+   and verify its checksum.
+3. On any failure, fall back to `cargo build --release --locked` and copy the
+   result to `bin/pastr`.
+4. If neither path succeeds, fail loudly with an actionable message naming both
+   what it tried to download and what toolchain it looked for. Never
+   half-install.
+
+**`release.yml`** builds four targets on tag: `aarch64-apple-darwin`,
+`x86_64-apple-darwin`, `aarch64-unknown-linux-musl`, `x86_64-unknown-linux-musl`.
+Linux targets are musl deliberately — static linking sidesteps glibc-version
+mismatches across whatever distributions a server happens to run, which §8's
+remote scenario makes a real concern rather than a hypothetical one.
+
+Note that §2.5's "never write to `HERDR_PLUGIN_ROOT`" is a **runtime** rule.
+`[[build]]` writing `bin/pastr` into the checkout is exactly what that step
+exists for — it is where `npm ci` would have put `node_modules`. The rule that
+still binds: no logs, no ledger, no runtime state there, ever.
+
+For development, `cargo build --release` and `herdr plugin link .` — subject to
+the §14 step-1 question of whether `link` runs `[[build]]` at all.
