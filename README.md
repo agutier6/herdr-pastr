@@ -362,10 +362,32 @@ You'll see them in four places:
 | The script's pane | a banner listing every link, printed once its port responds |
 | The pane's tab | `dev · :3110` |
 | The workspace sidebar | the `primary` link's port |
-| `pastr.open` | a popup picker of all links |
+| `pastr.open` | a picker of all links, which opens the one you choose |
 
-Where the terminal supports OSC 8 hyperlinks, the banner is clickable; where it
-doesn't, it's labeled plain text and `pastr.open` does the job.
+The banner prints **full URLs** as plain text. Herdr doesn't render terminal
+hyperlink escapes, but most terminals spot a bare `http://localhost:3110` on
+screen and make it clickable themselves — which is why the banner spells the URL
+out rather than abbreviating it to a port.
+
+**Opening a link.** `pastr.open` lists your links and opens the one you choose.
+Since a Herdr server may be running on a machine with no GUI at all, what
+"opens" means is configurable:
+
+```toml
+[links]
+open = "auto"        # the default
+```
+
+| | |
+|---|---|
+| `"auto"` | `open` on macOS; `xdg-open` on Linux if a display is present; otherwise print the URL |
+| `"system"` | always shell out to the opener, and report it if that fails |
+| `"print"` | print the URL into the pane |
+| `"off"` | still list links; selecting one does nothing |
+
+`"auto"` gets the common cases right without configuration. If you do need to
+override it, `.pastr.local.toml` is the place — whether your server has a screen
+is a fact about the machine, not about the repo.
 
 ### `[hooks]`
 

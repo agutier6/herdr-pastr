@@ -1015,10 +1015,10 @@ Four surfaces, in descending order of ambition:
 
 | Surface | Mechanism |
 |---|---|
-| Banner in the script's pane | printed text, wrapped in OSC 8 where the terminal supports it |
+| Banner in the script's pane | plain text, full URLs |
 | The pane's tab | `pane.report_metadata` — `title`, e.g. `dev · :3110` |
 | Workspace sidebar | `workspace.report_metadata` token for the `primary` link |
-| `pastr.open` | popup picker, works unconditionally |
+| `pastr.open` | popup picker, then §7.6 |
 
 **Announce on readiness, not on launch.** The allocator's probe run in reverse
 answers "is anything listening yet?", so the banner appears when the service
@@ -1026,14 +1026,33 @@ actually accepts a connection. Conductor scrapes output and guesses, which is
 why it offers the wrong app; pastr knows *which* port because the repo named it,
 and *when* because it probed.
 
-**Unverified:** whether Herdr's terminal renders OSC 8 as clickable. It is
-emulator behavior, invisible to the schema. If it does not, the banner degrades
-to labeled plain text and `pastr.open` carries the weight. Settle this in §14
-step 6 against an isolated session, not the user's main one.
+**OSC 8 does not work — measured.** Herdr's terminal consumes the sequence
+cleanly, with no raw escape codes leaking into the output, but renders no link
+affordance. Parsed and discarded, not unsupported. There is therefore no
+hyperlink path available, and the banner is plain text.
 
-Under `--remote`, OSC 8 is the *right* mechanism regardless: the escape sequence
-reaches the local client, which opens the local browser. Reachability of the URL
-still requires port forwarding (§8).
+**Print full URLs, not abbreviated ports** — `http://localhost:3110`, not
+`:3110`. Herdr draws its own cells into the user's real terminal, and terminals
+that auto-detect bare URLs in displayed text (iTerm2, Ghostty, Terminal.app)
+make them clickable with no escape sequence involved. That is the whole
+remaining clickability story, and it costs nothing but a longer string.
+
+### 7.6 Opening a link
+
+`pastr.open` picks a link. What happens next has to survive a server with no GUI
+at all (§8), so it is configurable:
+
+| `[links] open` | Behavior |
+|---|---|
+| `"auto"` (default) | `open` on macOS; `xdg-open` on Linux **only if** `DISPLAY` or `WAYLAND_DISPLAY` is set; otherwise print |
+| `"system"` | always invoke the opener, reporting failure rather than swallowing it |
+| `"print"` | print the URL into the pane |
+| `"off"` | the picker still lists links; selecting one does nothing |
+
+`"auto"` handles the case that actually bites — a remote Linux server with no
+display — without requiring anyone to configure it. `.pastr.local.toml` is the
+right home for an override, since "my server is remote" is a property of the
+machine, not of the repo.
 
 ---
 
@@ -1120,7 +1139,8 @@ that `herdr plugin install` will overwrite.
 | Restored pane holds pre-reallocation env | unavoidable (§2.7); `pastr.status` shows the live block so the difference is visible |
 | `.pastr.local.toml` tracked in git | warn; proceed |
 | `.pastr/env.sh` directory not securable | do not write it; report |
-| Terminal lacks OSC 8 | banner degrades to plain text; `pastr.open` unaffected |
+| Server has no GUI (remote Linux) | `[links] open = "auto"` prints instead of invoking an opener |
+| `xdg-open` / `open` fails | report it; never swallow |
 
 ---
 
@@ -1243,6 +1263,10 @@ Recorded so they are not silently re-litigated:
 - **IPv6 probing.** §5.4 binds `0.0.0.0` only. A service listening *solely* on
   the IPv6 wildcard would go undetected on macOS, where `v6only` defaults on. No
   known consumer; revisit if one appears.
+- **OSC 52 clipboard.** Copying a link to the client's clipboard would be the
+  remote-friendly complement to §7.6, and unlike OSC 8 it is a different escape
+  entirely, so Herdr may well support it. Untested. Worth ten seconds when
+  someone next has a pane open.
 - **Publishing to the marketplace** — tag the repo `herdr-plugin` when it works.
 
 ---
@@ -1263,9 +1287,8 @@ Each step ends somewhere useful.
    land here. Largest and most valuable step.
 5. **Hooks** — created / opened / removed, the §6 ABI, timeouts, logs,
    `.pastr/env.sh`.
-6. **Reporting** — notifications, workspace and pane metadata, `[links]` and the
-   §7.5 banner. **Settle the OSC 8 question here**, in an isolated
-   `herdr --session pastr-test`.
+6. **Reporting** — notifications, workspace and pane metadata, `[links]`, the
+   §7.5 banner, and §7.6's opener with its `"auto"` GUI detection.
 7. **Scripts** — the pane entrypoint, the `pastr.run` picker, positional slots,
    `pastr.shell`.
 8. **Agent prompts** — the §7.3 three-call sequence, `send` semantics,
