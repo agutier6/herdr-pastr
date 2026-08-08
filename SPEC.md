@@ -14,24 +14,36 @@ the same repo that gap bites immediately: two dev servers race for `:3000`, two
 Docker stacks collide on the same volumes, and nothing runs when a worktree is
 created.
 
-pastr fills exactly that gap and nothing more:
+pastr owns exactly one thing: **allocating a worktree's ports, resolving the
+environment that follows from them, and launching things with that environment
+already in place.**
 
-1. **Port allocation** — each worktree gets a contiguous, exclusive block of ports.
-2. **Lifecycle hooks** — `worktree.created` / `.opened` / `.removed` dispatch to
-   setup and teardown scripts the *repo* owns.
-3. **Run scripts** — commands declared in the repo open in their own Herdr pane,
-   bindable to keys and invocable from the CLI.
+1. **Port allocation** — each worktree gets a contiguous, exclusive block.
+2. **Environment** — those ports, plus declared static values, injected into
+   everything pastr launches. No `.env` file, written or read.
+3. **Lifecycle hooks** — `worktree.created` / `.opened` / `.removed` dispatch to
+   setup and teardown scripts the *repo* owns, for work that ports alone cannot do.
+4. **Scripts** — commands *and agent prompts* declared in the repo, opened in
+   their own Herdr pane, reachable from a picker or a hotkey.
+5. **Links** — where the services live, declared rather than detected, and
+   announced once the port actually answers.
 
-All three are declared in one repo-owned file, `.pastr.toml`.
+All of it is declared in one repo-owned file, `.pastr.toml`, optionally overlaid
+by an untracked `.pastr.local.toml` (§4.7).
 
 ### Non-goals
 
 - pastr does not know what a dev server, a database, or a `.env` file is. It
-  computes ports and hands them to repo-owned scripts as environment variables.
-  Every project-specific decision lives in the repo, never in pastr.
+  computes ports, resolves the environment they imply, and hands both to things
+  the repo declares. Every project-specific decision lives in the repo.
+- pastr ships **no prompts**, no port conventions, and no opinion about what
+  `dev` means. Prompts encode a team's conventions and would rot inside a
+  released binary; the README carries a cookbook to copy instead.
 - pastr does not manage worktree creation. `herdr worktree create` already does
   that; pastr reacts to it.
-- pastr does not supervise processes. A pane's command is the pane's business.
+- pastr does not supervise processes. A pane's command is the pane's business,
+  and a prompt is fire-and-forget — there is no waiting for an agent to finish
+  (§13).
 
 ### Prior art
 
@@ -98,7 +110,9 @@ WorkspaceInfo {
   workspace_id, label, active_tab_id: string,   // required
   number, pane_count, tab_count: uint,          // required
   focused: bool, agent_status: AgentStatus,     // required
-  tokens: { [A-Za-z0-9_-]{1,32}: string },      // sidebar badges, max 32
+  tokens: { [A-Za-z0-9_-]{1,32}: string },      // sidebar badges; max 16 entries,
+                                                // key length 1-32. Verified against
+                                                // WorkspaceReportMetadataParams.
   worktree: WorkspaceWorktreeInfo | null,
 }
 
@@ -161,9 +175,17 @@ Actions are **fixed in the manifest**. A plugin cannot register one action per
 script found in a `.pastr.toml` it has not read yet. And the CLI is
 `herdr plugin action invoke <action_id> [--plugin ID]` — **no argument passing**.
 
-So the run-script surface cannot be "one action per script." Section 7 resolves
-this with fixed conventional slots plus a picker. Do not fight this; v1 of the
-plugin API will not bend.
+So the run-script surface cannot be "one action per script." §7 resolves this
+with a picker (`pastr.run`) plus nine **positional** accelerators, `pastr.1` …
+`pastr.9`, which a repo's own scripts map onto in declaration order.
+
+An earlier draft used a fixed vocabulary of named slots — `pastr.dev`,
+`pastr.test`, `pastr.lint` — and that was a mistake worth recording. It made
+pastr's opinion about script names part of its API, forced repos whose command
+is `serve` to write `slot = "dev"`, and bought nothing: positional slots satisfy
+the same fixed-action constraint while leaving naming entirely to the repo.
+
+Do not fight the constraint itself; v1 of the plugin API will not bend.
 
 ### 2.5 Runtime environment injected into every plugin command
 
@@ -193,20 +215,86 @@ herdr plugin pane open --plugin ID --entrypoint ID
                        [--width SIZE] [--height SIZE] [--workspace ID]
                        [--target-pane PANE] [--direction right|down]
                        [--cwd PATH] [--env KEY=VALUE] [--focus|--no-focus]
-herdr pane split  [--pane ID|--current] --direction right|down [--cwd PATH] [--env KEY=VALUE]
-herdr pane run    <pane_id> <command>
-herdr workspace report-metadata <id> --source ID [--token NAME=VALUE] [--ttl-ms N]
-herdr notification show ...
+herdr tab create       [--workspace ID] [--cwd PATH] [--env KEY=VALUE] [--label TEXT] [--focus]
+herdr pane split       [--pane ID|--current] --direction right|down
+                       [--cwd PATH] [--env KEY=VALUE] [--ratio FLOAT] [--focus]
+herdr pane run         <pane_id> <command>
+herdr pane rename      <pane_id> [LABEL]...
+herdr workspace report-metadata <id> --source ID [--token NAME=VALUE] [--clear-token NAME] [--ttl-ms N]
+herdr notification show <TITLE> [--body TEXT] [--position …] [--sound none|done|request]
 ```
 
-`--env KEY=VALUE` on `plugin pane open` is the mechanism that lets one static
-pane entrypoint run many different commands. It is load-bearing.
+`--env KEY=VALUE` is the mechanism that lets one static pane entrypoint run many
+different commands. It is load-bearing, and §2.7 explains its limits.
+
+`pane.report_metadata` (no CLI verb; reach it over `HERDR_SOCKET_PATH`) accepts
+`title`, `state_labels`, and `tokens` for a single pane. It is the right surface
+for anything describing one running script, where `workspace.report_metadata`
+describes the whole worktree.
+
+There is **no** `url`, `link`, `button`, or `icon` concept anywhere in the API,
+and nothing that opens a browser. `pane.graphics.set` blits PNG/RGB pixels and
+cannot be clicked. §2.4's "no native plugin UI" is fully enforced; §7.5 works
+within it.
+
+### 2.7 Environment is per-process, set only at spawn
+
+`env` appears on exactly five request types, **all of them creation params**:
+`workspace.create`, `tab.create`, `pane.split`, `plugin.pane.open`, and
+`layout.apply` via `LayoutNode`. Across all 116 methods there is no
+`workspace.update`, no `set_env`, no setter of any kind. The CLI states it
+plainly: *"Set an environment variable for the launched process."*
+
+Three consequences, and they shape §7 entirely:
+
+- **There is no workspace-scoped environment that new panes inherit.** Herdr is
+  not Conductor; a plugin cannot contribute env to the workspace at large.
+- **pastr can never reach the workspace Herdr made for a worktree.**
+  `herdr worktree create` accepts no `--env`, and pastr only learns the workspace
+  exists after `worktree_created` has already fired. The default pane, and any
+  split the user makes by hand, are permanently out of reach.
+- **What pastr launches, pastr owns.** Every script, prompt, hook, and picker is
+  spawned by pastr with the full environment set. §7.4 covers the two shims that
+  reach ad-hoc terminals.
+
+`LayoutNode.env` also appears in *success responses*, so Herdr persists each
+pane's environment for session restore. A restored pane therefore carries the
+values it was launched with — which goes stale if §5.7 reallocated the block
+while the session was down. See §10.
+
+### 2.8 Agents
+
+```
+herdr agent start  <NAME> --kind <KIND> --pane <ID> [--timeout MS] [-- AGENT_ARG...]
+herdr agent prompt <TARGET> <TEXT> [--wait] [--until STATUS] [--timeout MS]
+herdr agent wait   <TARGET> [--until STATUS] [--timeout MS]
+```
+
+- `--kind` is one of 21 supported harnesses: `pi`, `claude`, `codex`, `gemini`,
+  `cursor`, `devin`, `agy`, `cline`, `omp`, `mastracode`, `opencode`, `copilot`,
+  `kimi`, `kiro`, `droid`, `amp`, `grok`, `hermes`, `kilo`, `qodercli`, `maki`.
+- `agent start` **requires an existing pane already at an interactive shell
+  prompt**, and blocks until the agent is detected and ready — default 30 s, max
+  300 s.
+- `[-- AGENT_ARG...]` passes through to the agent binary. This is where a model
+  selection such as `--model opus` goes.
+- `AgentStatus` is `idle | working | blocked | done | unknown`.
+
+**Two distinct waits, on opposite sides of submission.** `agent wait` blocks
+until an agent *becomes available*; `agent prompt --wait` blocks *after*
+submitting until the agent settles. They are not interchangeable, and the second
+carries a caveat from its own documentation: it "does not track turns: if the
+agent is already working, that active turn's completion may match."
+
+It follows that "start an agent with a prompt" is **three orchestrated calls with
+a readiness wait between them**, not a command. That is why §7.3 exists rather
+than leaving this to a one-line `[scripts]` entry.
 
 ---
 
 ## 3. Architecture
 
-Five modules, each independently testable, none aware of any specific project.
+Six modules, each independently testable, none aware of any specific project.
 
 ```
                  herdr server
@@ -219,36 +307,54 @@ Five modules, each independently testable, none aware of any specific project.
     └────────┬────────┴──────────────────┘
              ▼
       ┌──────────────┐
-      │  config      │  find + parse .pastr.toml, or exit 0
+      │  config      │  load + merge .pastr.toml / .local, or exit 0
       ├──────────────┤
       │  allocator   │  ledger + lock + probe → port block
       ├──────────────┤
-      │  runner      │  build env, spawn hook / open pane
+      │  env         │  ports + [env] → resolved variable set
       ├──────────────┤
-      │  report      │  logs, notifications, sidebar tokens
+      │  launcher    │  spawn hooks, open panes, drive agents
+      ├──────────────┤
+      │  report      │  logs, notifications, tokens, link banners
       └──────────────┘
 ```
 
-- **config** — locates `.pastr.toml` at the worktree root, parses, validates,
-  applies defaults. **Absent file ⇒ exit 0 silently.**
-- **allocator** — owns the ledger. The only module that touches the lock. Pure
-  functions over an injected filesystem and port-probe, so it can be tested
-  without binding real sockets.
-- **runner** — assembles the environment contract (§5.3) and spawns.
-- **report** — structured logs to `$HERDR_PLUGIN_STATE_DIR/logs/`, Herdr
-  notifications, and workspace tokens.
+- **config** — finds `.pastr.toml` and `.pastr.local.toml` at the worktree root,
+  parses, merges (§4.7), validates, applies defaults. **Neither file present ⇒
+  exit 0 silently** on an event; §3.1 for the action exception.
+- **allocator** — owns the ledger, and is the only module that touches a lock.
+  Generic over an injected port probe, against a real filesystem (§12).
+- **env** — resolves `[ports.names]`, `PASTR_*`, and `[env]` into a single
+  variable set, in dependency order, erroring on cycles and undefined references
+  (§4.3). Pure: config and a block in, a map out.
+- **launcher** — assembles the §6 environment contract and spawns: hook
+  processes, panes for scripts, and the three-call agent sequence of §7.3.
+- **report** — structured logs to `$HERDR_PLUGIN_STATE_DIR/logs/`, notifications,
+  workspace and pane metadata, and the §7.5 link banners.
 - **hook / action / pane** — thin entrypoints. Parse env, delegate, exit.
+
+Keeping **env** separate from **launcher** is deliberate. Interpolation is where
+the subtle rules live — §4.3's dependency ordering, §7.3's inline-versus-file
+asymmetry — and it has to be testable without spawning anything.
 
 ### 3.1 The global-plugin rule
 
 Installed and linked plugins are **global to the user**, not per-repo. pastr
 will receive `worktree.created` for every repo on the machine.
 
-> **Every entrypoint must exit 0, silently, when the worktree has no
-> `.pastr.toml`.** No log, no notification, no state written.
+> **Every event hook must exit 0, silently, when the worktree has neither
+> `.pastr.toml` nor `.pastr.local.toml`.** No log, no notification, no state
+> written.
 
 This is the single most important behavioural requirement. A plugin that is
 noisy or slow in unrelated repos will be uninstalled.
+
+**The rule binds events, not actions.** An explicitly invoked action is a
+deliberate request, and silence there is indistinguishable from an uninstalled
+plugin, a disabled plugin, or a typo'd filename. `pastr.status` in an
+unconfigured repo must report what it looked for and where it looked. The
+distinction is the one that matters: events arrive unbidden for every repo on
+the machine, actions never do.
 
 ### 3.2 Language
 
@@ -285,72 +391,199 @@ and `libc` supplies only the process-group kill that `std` cannot express.
 
 ## 4. `.pastr.toml`
 
-Repo-owned, committed, at the repo root.
+Repo-owned, committed, at the repo root. An untracked `.pastr.local.toml` beside
+it overlays personal and machine-specific values (§4.7).
 
 ```toml
 version = 1
 
-# ── Ports ────────────────────────────────────────────────────────────────
 [ports]
-block_size = 10                  # ports reserved per worktree
+names = ["WEB_PORT", "API_PORT"]
+
+[env]
+WEB_URL = "http://localhost:$WEB_PORT"
+
+[links]
+dashboard = { url = "$WEB_URL", primary = true }
+
+[scripts]
+dev = { command = "pnpm dev", placement = "tab" }
+```
+
+That is a complete, working file. Everything below is optional — in particular
+`[hooks]`, which most repos no longer need now that pastr injects the
+environment directly.
+
+### 4.1 `[ports]`
+
+The list form infers `block_size` from position:
+
+```toml
+[ports]
+names = ["WEB_PORT", "API_PORT"]
+```
+
+The map form is for sparse layouts and needs an explicit `block_size`:
+
+```toml
+[ports]
+block_size = 10
 range = { start = 3100, end = 3990 }   # optional; plugin-level default otherwise
 
-# Named offsets within the block. Exported to every hook and script.
-# Unnamed offsets are still reserved — declare them in `reserved` for documentation.
+# `reserved` must precede [ports.names] — a bare key after a table header
+# belongs to that table, so writing it below would make it a port name.
+reserved = { "2-7" = "supabase stack: db, kong, studio, shadow, analytics, pooler" }
+
 [ports.names]
 DASHBOARD_PORT    = 0
 API_PORT          = 1
 BACKOFFICE_PORT   = 8
 WORKFLOW_WEB_PORT = 9
-
-reserved = { "2-7" = "supabase stack: db, kong, studio, shadow, analytics, pooler" }
-
-# ── Lifecycle ────────────────────────────────────────────────────────────
-[hooks]
-setup    = "scripts/pastr/setup.sh"     # worktree.created
-reopen   = "scripts/pastr/setup.sh"     # worktree.opened  (optional; defaults to setup)
-teardown = "scripts/pastr/teardown.sh"  # worktree.removed
-timeout_ms = 900000                      # optional, default 15 min
-
-# ── Scripts ──────────────────────────────────────────────────────────────
-[scripts.dev]
-command   = "pnpm dev"
-slot      = "dev"          # binds to the fixed `pastr.dev` action; see §7
-placement = "tab"
-title     = "dev"
-
-[scripts.test]
-command   = "pnpm test"
-slot      = "test"
-placement = "split"
-
-[scripts.build]
-command = "pnpm build"
-slot    = "build"
-
-[scripts.lint]
-command = "pnpm lint"
-slot    = "lint"
-
-[scripts."test:integration"]
-command = "pnpm test:integration"
-# no slot — reachable only through the picker
 ```
 
-Validation rules:
+`reserved` is documentation for humans with no runtime effect; unnamed offsets
+inside the block are reserved regardless.
 
-- `version` must be `1`; anything else is a hard error with a clear message.
-- `block_size >= 1`; every `[ports.names]` offset must be `>= 0` and `< block_size`.
-- Two names may not share an offset.
+### 4.2 `[env]`
+
+Static values, committed with the repo, injected into everything pastr launches.
+
+```toml
+[env]
+NODE_ENV             = "development"
+WEB_URL              = "http://localhost:$WEB_PORT"
+COMPOSE_PROJECT_NAME = "$PASTR_ID"
+```
+
+`COMPOSE_PROJECT_NAME = "$PASTR_ID"` is worth noticing: it is §5.1's identity
+rule expressed in one committed line, replacing a setup hook that would
+otherwise exist only to namespace Docker resources.
+
+### 4.3 Interpolation
+
+Applies to `[env]` values, `[links]` urls, and inline `prompt` strings.
+
+- Syntax is `$VAR` and `${VAR}`; `$$` is a literal dollar.
+- The reference set is **closed**: `[ports.names]` keys, the `PASTR_*` variables
+  of §6, and other `[env]` keys. The ambient environment is deliberately out of
+  scope — a committed `.pastr.toml` must resolve identically on every machine or
+  fail loudly, never differ silently.
+- Resolution follows the dependency graph, not file order.
+- A cycle is a hard error that names the cycle.
+- An **undefined reference is a hard error**, never an empty string. Silently
+  producing `http://localhost:` is precisely the failure this prevents.
+- A `$` followed by anything that cannot begin an identifier is left alone, so
+  prose like `costs $5` needs no escaping.
+
+`prompt_file` contents are **not** interpolated. §7.3 explains why.
+
+### 4.4 `[links]`
+
+```toml
+[links]
+dashboard = { url = "http://localhost:$WEB_PORT", label = "Dashboard", icon = "🖥", primary = true }
+api       = { url = "http://localhost:$API_PORT/docs", label = "API docs" }
+studio    = "http://localhost:$STUDIO_PORT"
+```
+
+A bare string is shorthand for `{ url = "..." }`, and the key becomes the label.
+At most one link may be `primary`. Rendering is §7.5.
+
+### 4.5 `[scripts]` and `[agent]`
+
+```toml
+[agent]
+kind = "claude"                        # any §2.8 harness
+args = ["--model", "opus"]
+send = "when-idle"
+
+[scripts]
+dev   = { command = "pnpm dev", label = "Dev server", icon = "🚀", placement = "tab" }
+lint  = "pnpm lint"
+merge = { prompt_file = ".claude/commands/merge.md", icon = "🔀" }
+nudge = { prompt = "stop and summarize", target = "focused", send = "now" }
+"test:integration" = "pnpm test:integration"
+```
+
+A bare string is shorthand for `{ command = "..." }`. Inline tables keep every
+entry under one `[scripts]` header, which sidesteps TOML's rule that a bare key
+following a table header belongs to that table — otherwise adding a string-form
+script below a `[scripts.x]` section is a parse error, a trap not worth
+documenting around when it can be designed out.
+
+| Key | Applies to | Default |
+|---|---|---|
+| `command` | shell entries | — |
+| `prompt` / `prompt_file` | agent entries | — |
+| `label` | both | the entry's name |
+| `icon` | both | none |
+| `placement` | both | `"split"` |
+| `slot` | both | its position in the file |
+| `agent` | agent entries | `[agent] kind` |
+| `args` | agent entries | `[agent] args` |
+| `target` | agent entries | `"new"` |
+| `send` | agent entries | `[agent] send`, itself `"when-idle"` |
+| `send_timeout_ms` | agent entries | `300000` |
+
+`slot` defaulting to file position means the parse must **preserve document
+order** — `toml` with its `preserve_order` feature, hence `indexmap` alongside
+the §3.2 dependency list.
+
+### 4.6 `[hooks]`
+
+For work that ports and environment alone cannot do: Docker, Supabase,
+migrations. Omit the section entirely if you have none.
+
+```toml
+[hooks]
+setup      = "scripts/pastr/setup.sh"     # worktree.created
+reopen     = "scripts/pastr/setup.sh"     # worktree.opened; defaults to setup
+teardown   = "scripts/pastr/teardown.sh"  # worktree.removed
+timeout_ms = 900000                        # optional, default 15 min
+```
+
+### 4.7 `.pastr.local.toml`
+
+Untracked, beside `.pastr.toml`, merged over it.
+
+- Tables merge key by key; scalars replace; **arrays replace whole**, because
+  merging arrays is always ambiguous.
+- `version` is optional here; if present it must match.
+- **Either file alone activates pastr.** A repo with only `.pastr.local.toml`
+  works — which is how someone adopts pastr without committing anything.
+- pastr warns if `.pastr.local.toml` is tracked in git.
+
+This turns `[env]`'s sensitive/non-sensitive split from a convention into a
+structural property: the committed file holds shared values, the local file
+holds secrets and machine-specific overrides. It also delivers most of what §13
+previously deferred as per-user overrides — a personal `range`, a personal
+`[agent] kind`.
+
+A future user-global layer in `HERDR_PLUGIN_CONFIG_DIR` slots *underneath* both
+without a breaking change. Order: defaults < user-global < `.pastr.toml` <
+`.pastr.local.toml`.
+
+### 4.8 Validation rules
+
+Each with its own message, each with its own test (§12).
+
+- `version` must be `1`; anything else is a hard error.
+- `block_size >= 1`; every offset `>= 0` and `< block_size`; no two names share
+  an offset.
 - `range.end - range.start` must admit at least one block.
 - `range.start >= 1024`. A privileged port fails the §5.4 probe with `EACCES`,
-  which is conservatively read as busy — so without this rule an unprivileged
-  server would report "range exhausted" for what is really a permissions
-  problem.
+  read conservatively as busy — so without this rule an unprivileged server
+  reports "range exhausted" for what is really a permissions problem.
 - `range.end <= 65535`.
-- `slot` must be one of the fixed slots in §7, and unique across scripts.
-- Hook paths are resolved relative to the worktree root and must be executable;
-  a declared-but-missing hook is an error, not a silent skip.
+- A script has **exactly one** of `command`, `prompt`, or `prompt_file`.
+- `slot`, where given, is 1–9 and unique across scripts.
+- `agent`, where given, is one of §2.8's 21 kinds.
+- `send` is `"when-idle"` or `"now"`; `target` is `"new"` or `"focused"`.
+- At most one link is `primary`.
+- Interpolation resolves: no cycles, no undefined references (§4.3).
+- Hook paths resolve relative to the worktree root and must be executable; a
+  declared-but-missing hook is an error, not a silent skip.
+- `prompt_file` must exist and be readable — same rule, same reason.
 
 ---
 
@@ -398,6 +631,7 @@ which is the correct location for remote sessions (§8).
       "base": 3110,
       "size": 10,
       "id": "reporting_platform_a3f19c22",
+      "path_as_seen": "/Users/alex/.herdr/worktrees/art-902",
       "repo_key": "/Users/alex/Projects/artu-ai/reporting-platform/.git",
       "repo_root": "/Users/alex/Projects/artu-ai/reporting-platform",
       "branch": "art-902-human-review-gate",
@@ -407,8 +641,13 @@ which is the correct location for remote sessions (§8).
 }
 ```
 
-Keyed by realpath'd worktree path. `branch` is recorded for display only — never
-read it back for logic.
+Keyed by the **canonical** worktree path. `path_as_seen` records the path as
+Herdr reported it, which is what §5.1's teardown fallback matches against when
+`canonicalize` fails because the directory is already gone. The two are usually
+identical; they diverge through symlinks, which is exactly when the fallback
+matters.
+
+`branch` is recorded for display only — never read it back for logic.
 
 ### 5.3 Locking
 
@@ -511,7 +750,8 @@ claim(worktreePath, cfg) -> Block
         if base + cfg.block_size - 1 > cfg.end: break
         if overlaps(base, cfg.block_size, others): continue
         if not free(base): continue          # every port in [base, base+size)
-        ledger[worktreePath] = { base, size, id, repo_key, repo_root, branch, claimed_at }
+        ledger[worktreePath] = { base, size, id, path_as_seen,
+                                 repo_key, repo_root, branch, claimed_at }
         commit()
         return block
     fail("no free port block in <start>-<end>; <n> live blocks")
@@ -596,40 +836,68 @@ when one is attached.
 | `PASTR_PORT_COUNT` | `block_size` |
 | `PASTR_PORTS` | comma-separated full block, e.g. `3110,3111,…,3119` |
 | *each `[ports.names]` key* | resolved absolute port, e.g. `DASHBOARD_PORT=3110` |
+| *each `[env]` key* | resolved value, e.g. `WEB_URL=http://localhost:3110` |
 | `PASTR_FORCED` | `1` on a forced removal |
 
 Exit non-zero to fail the hook. Failure surfaces as a notification plus a
 `setup failed` sidebar token; it never blocks Herdr.
 
-**Where ports get persisted is the repo's decision, not pastr's.** A repo whose
-apps read `.env` writes the values there in its setup hook. pastr also injects
-the same variables into every script it launches (§7), so a correctly written
-`[scripts.dev]` works even before the hook has written anything.
+**Nothing needs persisting.** An earlier draft had each repo's setup hook write
+the block into a `.env`; that is gone. pastr injects this same environment into
+every script, prompt, and pane it launches (§7), so `pnpm dev` works with no
+wrapper and no file. Hooks now exist only for work the environment cannot do by
+itself — bringing up Docker, seeding a database — and a repo needing none may
+declare none.
+
+pastr does write `<worktree>/.pastr/env.sh` on `created` and `opened`, mode
+`0600`, but that file is solely for the §7.4 shell shim. It is not part of this
+ABI, nothing reads it back, and hooks must not depend on it. It is written even
+when no hook exists, because the repos most likely to want the shim are exactly
+those with no hooks at all. It can contain secrets drawn from
+`.pastr.local.toml`, hence the mode; pastr refuses to write it into a directory
+whose permissions it cannot set.
 
 ---
 
-## 7. Scripts as actions and panes
+## 7. Scripts, prompts, and panes
 
-### 7.1 Fixed slots
+### 7.1 The fixed action set
 
-Because actions cannot be registered at runtime (§2.4), the manifest declares a
-fixed set, and `.pastr.toml` binds scripts to them via `slot`:
+Actions cannot be registered at runtime (§2.4), so the manifest declares these
+and no more:
 
 | Action id | Purpose |
 |---|---|
-| `pastr.dev` `pastr.test` `pastr.build` `pastr.lint` `pastr.typecheck` | conventional slots |
-| `pastr.run` | **picker** — lists every `[scripts.*]`, runs the choice |
+| `pastr.run` | **picker** — every `[scripts.*]` with its icon and label |
+| `pastr.1` … `pastr.9` | run the script at that position |
+| `pastr.open` | **picker** — every `[links.*]` |
+| `pastr.shell` | a pane with the environment injected (§7.4) |
 | `pastr.setup` `pastr.teardown` | re-run lifecycle hooks by hand |
-| `pastr.status` | port block, ledger entry, what is listening |
-| `pastr.logs` | tail the current worktree's setup log |
+| `pastr.status` | config found, port block, ledger entry, live probe |
+| `pastr.logs` | tail this worktree's most recent hook log |
 
-An unbound slot notifies "no script bound to `dev` in .pastr.toml" and exits 0.
+Positional rather than named: see §2.4 for why the earlier `pastr.dev` scheme
+was wrong. One consequence worth stating — because the bindings are positional,
+a single set of user keybindings works across every repo, since `pastr.1` means
+"this repo's first script" wherever it is invoked.
 
-`pastr.run` is what makes arbitrary script names usable. Prefer `fzf` when
-present, falling back to a numbered prompt — the picker runs inside a Herdr
-pane, so a plain TTY menu is perfectly serviceable and drops the dependency.
+An out-of-range slot (`pastr.7` in a repo declaring four scripts) notifies and
+exits 0. Per §3.1 these actions always speak, including in unconfigured repos.
 
-### 7.2 Launching
+Both pickers run inside a Herdr pane, so a plain TTY menu suffices and `fzf`
+stays an optional nicety rather than a dependency. `popup` placement makes them
+read as a command palette.
+
+Keybindings are user config, documented in the README, never shipped:
+
+```toml
+[[keys.command]]
+key  = "prefix+alt+r"
+type = "plugin_action"
+command = "pastr.run"
+```
+
+### 7.2 Launching a command
 
 One static `[[panes]]` entrypoint, parameterised by env:
 
@@ -637,28 +905,97 @@ One static `[[panes]]` entrypoint, parameterised by env:
 herdr plugin pane open --plugin ai.artu.pastr --entrypoint runner \
   --placement <from .pastr.toml, default split> \
   --cwd <worktree> \
-  --env PASTR_SCRIPT=<name> --env PASTR_PORT_BASE=… --env DASHBOARD_PORT=… …
+  --env PASTR_SCRIPT=<name> --env WEB_PORT=… --env WEB_URL=… …
 ```
 
-`pastr pane` reads `PASTR_SCRIPT`, resolves the command from `.pastr.toml`, and
-**replaces itself** via `CommandExt::exec` so the pane *is* the process — signals,
-exit codes, and Ctrl-C behave as the user expects, and Herdr's own pane lifecycle
-applies. No supervising parent is left behind.
+`pastr pane` reads `PASTR_SCRIPT`, resolves the entry, and **replaces itself**
+via `CommandExt::exec`, so the pane *is* the process — signals, exit codes, and
+Ctrl-C behave as expected and Herdr's own pane lifecycle applies, with no
+supervising parent left behind.
 
-Keybindings are user config, documented in the README, not shipped:
+Long-running entries suit `placement = "tab"`, one-shot ones `"split"`. Respect
+the config over any default, and never close a pane whose process is still
+running.
 
-```toml
-[[keys.command]]
-key  = "prefix+alt+d"
-type = "plugin_action"
-command = "pastr.dev"
-```
+### 7.3 Launching an agent prompt
 
-### 7.3 Long-running vs one-shot
+An entry carrying `prompt` or `prompt_file` cannot use §7.2's `exec`, because
+§2.8's `agent start` requires a pane **already at an interactive shell prompt**.
+So the sequence is:
 
-`dev` should default to `placement = "tab"` (persistent, own tab).
-`test` / `lint` / `build` suit `"split"`. Respect `.pastr.toml` over these
-defaults; never close a pane whose process is still running.
+1. Open a pane with the environment injected, leaving a shell running.
+2. `agent start <name> --kind <agent> --pane <id> -- <args...>`, which blocks
+   until the agent is detected and ready.
+3. If `target = "focused"` and `send = "when-idle"`, `agent wait --until idle`
+   first.
+4. `agent prompt <target> <text>`.
+
+Because a shell remains underneath, the pane survives the agent exiting — a
+difference from §7.2 that is a consequence of the platform, not a preference.
+
+**`send` governs step 3 only, and only for `target = "focused"`.** A `"new"`
+agent is idle by construction, since step 2 has already waited for readiness.
+On `send_timeout_ms` expiry pastr reports and **does not send**: interleaving
+into a turn already in progress after a long wait is worse than not sending, and
+Herdr's own prompt-wait explicitly does not track turn boundaries (§2.8).
+
+**Interpolation is asymmetric, deliberately.** An inline `prompt` is interpolated
+per §4.3. A `prompt_file` is passed through **byte for byte**. Prompt files
+usually belong to another tool — Claude Code's `$ARGUMENTS` and `$1` would be
+mangled by substitution, or rejected outright by §4.3's undefined-reference rule.
+Passing them verbatim is what makes `.claude/commands/*.md` reusable here at all,
+which is the feature's best use. A file-based prompt that needs this worktree's
+values does not need interpolation: the agent process already holds them in its
+environment and can read them itself.
+
+pastr does not wait for the agent to finish. See §13.
+
+### 7.4 Reaching ad-hoc terminals
+
+§2.7 means the default pane and any user-made split are unreachable. Two shims,
+both small, neither mandatory:
+
+- **`pastr.shell`** — opens a pane with the environment injected. No files, no
+  setup, no gitignore entry. The zero-configuration answer.
+- **The shell shim** — pastr writes `<worktree>/.pastr/env.sh` (§6), and the user
+  adds one line to their shell rc, once:
+
+  ```sh
+  [ -n "$HERDR_ENV" ] && [ -r .pastr/env.sh ] && . .pastr/env.sh
+  ```
+
+  Herdr opens worktree panes with `cwd` at the worktree root, so every terminal
+  in a pastr worktree then carries the environment. This is the closest
+  available approximation of Conductor's blanket injection.
+
+Both degrade gracefully: without either, everything pastr launches still works.
+
+### 7.5 Links
+
+§2.6 established there is no button, no link type, and no browser-opening API.
+Four surfaces, in descending order of ambition:
+
+| Surface | Mechanism |
+|---|---|
+| Banner in the script's pane | printed text, wrapped in OSC 8 where the terminal supports it |
+| The pane's tab | `pane.report_metadata` — `title`, e.g. `dev · :3110` |
+| Workspace sidebar | `workspace.report_metadata` token for the `primary` link |
+| `pastr.open` | popup picker, works unconditionally |
+
+**Announce on readiness, not on launch.** The allocator's probe run in reverse
+answers "is anything listening yet?", so the banner appears when the service
+actually accepts a connection. Conductor scrapes output and guesses, which is
+why it offers the wrong app; pastr knows *which* port because the repo named it,
+and *when* because it probed.
+
+**Unverified:** whether Herdr's terminal renders OSC 8 as clickable. It is
+emulator behavior, invisible to the schema. If it does not, the banner degrades
+to labeled plain text and `pastr.open` carries the weight. Settle this in §14
+step 6 against an isolated session, not the user's main one.
+
+Under `--remote`, OSC 8 is the *right* mechanism regardless: the escape sequence
+reaches the local client, which opens the local browser. Reachability of the URL
+still requires port forwarding (§8).
 
 ---
 
@@ -696,10 +1033,17 @@ not optional.
 - **Notification** — one per completed hook: result, duration, allocated block.
 - **Sidebar token** — `herdr workspace report-metadata --token pastr=…` showing
   `setup…` while running, the port block on success, `setup failed` on failure.
-  `WorkspaceInfo.tokens` caps at 32 entries with keys matching
-  `^[A-Za-z0-9_-]{1,32}$`.
-- **`pastr.status`** — for a human: the block, the ledger entry, and a live probe
-  of what is actually listening on each port.
+  `WorkspaceInfo.tokens` caps at **16 entries**, with keys matching
+  `^[A-Za-z0-9_-]{1,32}$` — the `32` is the key length, not the entry count.
+  `pane.report_metadata` offers the same tokens plus `title` and `state_labels`
+  on an individual pane, which is the better surface for anything that describes
+  one running script rather than the whole workspace.
+- **Link banners** — §7.5, printed into a script's pane once its port answers.
+- **`pastr.status`** — for a human: the plugin version, **which config files were
+  found and where it looked**, the block, the ledger entry, and a live probe of
+  what is actually listening on each port. The config-discovery line is what
+  makes a typo'd filename diagnosable rather than indistinguishable from an
+  uninstalled plugin (§3.1).
 
 Never write logs or state into `HERDR_PLUGIN_ROOT`; it is a managed checkout
 that `herdr plugin install` will overwrite.
@@ -728,6 +1072,17 @@ that `herdr plugin install` will overwrite.
 | Teardown fails | release the ledger entry anyway, report the failure |
 | `branch` is null | proceed; identity does not depend on it |
 | `already_open: true` on `opened` | skip the hook |
+| Interpolation cycle | hard error naming the cycle; never partial resolution |
+| Undefined interpolation reference | hard error; **never** an empty string |
+| Script has both `command` and `prompt` | validation error (§4.8) |
+| `prompt_file` missing or unreadable | validation error, same as a missing hook |
+| `slot` out of range for the file | notify, exit 0 |
+| Agent still busy at `send_timeout_ms` | report; **do not** send |
+| `agent start` times out | report; leave the pane and its shell in place |
+| Restored pane holds pre-reallocation env | unavoidable (§2.7); `pastr.status` shows the live block so the difference is visible |
+| `.pastr.local.toml` tracked in git | warn; proceed |
+| `.pastr/env.sh` directory not securable | do not write it; report |
+| Terminal lacks OSC 8 | banner degrades to plain text; `pastr.open` unaffected |
 
 ---
 
@@ -741,7 +1096,8 @@ across cleanly.
 | `[scripts] setup` | `[hooks] setup` on `worktree.created` |
 | `reconcile`, wedged into the `dev` command because setup runs only at creation | `[hooks] reopen` on `worktree.opened` — **the hack disappears** |
 | `[scripts] archive` | `[hooks] teardown` on `worktree.removed` |
-| `[scripts.run.*]` with `icon` | `[scripts.*]` with `slot` |
+| `[scripts.run.*]` with `icon` | `[scripts.*]` with `icon`, reached via `pastr.run` or a positional slot |
+| run-script buttons with auto-detected ports | `[links]`, declared not detected (§7.5) |
 | `$CONDUCTOR_PORT + N` | `PASTR_PORT_BASE + N`, identical offsets |
 | `CONDUCTOR_IS_LOCAL` guard | not needed; there is no cloud variant |
 | `CONDUCTOR_WORKSPACE_PATH` → `sha256[0..8]` identity | `PASTR_ID`, same derivation |
@@ -752,11 +1108,14 @@ workflows UI — and is expressed in `[ports.names]` exactly as in §4.
 
 The repo already has the right seam: every app reads its port from an env var
 with a fallback (`next dev -p ${DASHBOARD_PORT:-3000}`, `PORT=${API_PORT:-4000}`,
-`-p ${BACKOFFICE_PORT:-3001}`, `WORKFLOW_WEB_PORT`), loading `.env` via
-`dotenv-cli`. Conductor's long inline env prefix on the `dev` command exists only
-because Conductor injects `$CONDUCTOR_PORT` at runtime and never persists it.
-Under pastr the setup hook writes the block into the worktree's `.env` once, and
-plain `pnpm dev` works with no wrapper.
+`-p ${BACKOFFICE_PORT:-3001}`, `WORKFLOW_WEB_PORT`). Conductor's long inline env
+prefix on the `dev` command exists only because Conductor injects
+`$CONDUCTOR_PORT` at runtime and never persists it.
+
+Under pastr the variables are injected directly (§2.7), so plain `pnpm dev`
+works with no wrapper and **the `dotenv-cli` loading of `.env` becomes
+unnecessary for ports** — worth checking whether `.env` is still carrying
+anything else before removing it. The `dev` prefix disappears either way.
 
 `scripts/conductor/supabase-workspace.sh` — 20 lines of port-and-identity policy
 over the Conductor-agnostic `scripts/supabase-stack.sh` — becomes
@@ -802,7 +1161,18 @@ The plugin must be testable without a live Herdr server, because CI has none.
      pins the address choice.
   3. Assert the §5.4 matrix itself, so a future OS change in these semantics
      surfaces as a failed test rather than a silent regression.
-- **Config (unit).** Every validation rule in §4, each with its own message.
+- **Config (unit).** Every validation rule in §4.8, each with its own message.
+  Plus the merge semantics of §4.7 — tables merging key by key, scalars
+  replacing, arrays replacing whole — and that either file alone activates pastr.
+- **Env resolver (unit, pure).** The highest-value tests after the allocator, and
+  the cheapest to write since the module takes config plus a block and returns a
+  map. Cover: dependency ordering independent of file order; a cycle reported
+  with its members named; an undefined reference erroring rather than yielding
+  empty; `$$` and `${VAR}`; `$5` left untouched; and that the ambient
+  environment is *not* consulted.
+- **Prompt handling (unit).** That an inline `prompt` interpolates and a
+  `prompt_file` does not — specifically that a file containing `$ARGUMENTS`
+  survives byte for byte, since that is the case the asymmetry exists to protect.
 - **Hook dispatch (integration, no server).** Run `pastr hook` with a synthetic
   `HERDR_PLUGIN_EVENT_JSON` against a temp worktree and a temp state dir; assert
   the environment handed to the hook matches §6 exactly.
@@ -818,14 +1188,24 @@ The plugin must be testable without a live Herdr server, because CI has none.
 
 Recorded so they are not silently re-litigated:
 
+- **Waiting for an agent to finish.** `agent prompt --wait` exists (§2.8) and is
+  deliberately not exposed. Nothing downstream would consume the result, and it
+  can match the completion of a turn that was already running when the prompt was
+  submitted, which makes it an unreliable signal rather than a useful one.
+- **Built-in workflow prompts** — merge, commit-and-push, create-PR. Prompts
+  encode a team's conventions, would have to work across 21 harnesses, and rot
+  inside a released binary while making pastr answerable for prompt quality. The
+  README ships a cookbook to copy instead.
 - **Reserving a block without a worktree** (a bare `pnpm dev` at the primary
   checkout). Probably a `pastr claim` CLI later.
+- **A user-global config layer** in `HERDR_PLUGIN_CONFIG_DIR`. §4.7 already fixes
+  where it slots in; `.pastr.local.toml` covers every motivating case for now.
 - **Cross-machine ledger.** Out of scope; each server owns its own port space.
 - **UDP ports.** Nothing in the first consumer needs one.
+- **IPv6 probing.** §5.4 binds `0.0.0.0` only. A service listening *solely* on
+  the IPv6 wildcard would go undetected on macOS, where `v6only` defaults on. No
+  known consumer; revisit if one appears.
 - **Publishing to the marketplace** — tag the repo `herdr-plugin` when it works.
-- **Per-user overrides** in `HERDR_PLUGIN_CONFIG_DIR` (e.g. a personal `range`).
-  Design the config loader so this can be layered under `.pastr.toml` later
-  without a breaking change.
 
 ---
 
@@ -839,17 +1219,31 @@ Each step ends somewhere useful.
    `command` path in the manifest (against `HERDR_PLUGIN_ROOT`, or cwd), and
    whether `herdr plugin link` runs `[[build]]` at all or expects the artifact to
    exist already.
-2. **Config** — parse and validate `.pastr.toml`; the §3.1 no-op rule; full
-   validation tests.
-3. **Allocator** — ledger, lock, probe, claim, prune. The `0.0.0.0` probe test
-   lands here. Largest and most valuable step.
-4. **Hooks** — created / opened / removed, the §6 ABI, timeouts, logs.
-5. **Reporting** — notifications and sidebar tokens.
-6. **Scripts** — the pane entrypoint, fixed slots, `pastr.run` picker.
-7. **`pastr.status` and `pastr.logs`.**
-8. **README** — install, `.pastr.toml` reference, keybinding examples, the ABI.
+2. **Config** — parse `.pastr.toml`, merge `.pastr.local.toml` (§4.7), validate
+   (§4.8); the §3.1 no-op rule and its action exception.
+3. **Env resolver** — §4.3 interpolation: dependency ordering, cycles, undefined
+   references. Pure and fully unit-tested before anything spawns a process.
+4. **Allocator** — ledger, lock, probe, claim, prune. The `0.0.0.0` probe tests
+   land here. Largest and most valuable step.
+5. **Hooks** — created / opened / removed, the §6 ABI, timeouts, logs,
+   `.pastr/env.sh`.
+6. **Reporting** — notifications, workspace and pane metadata, `[links]` and the
+   §7.5 banner. **Settle the OSC 8 question here**, in an isolated
+   `herdr --session pastr-test`.
+7. **Scripts** — the pane entrypoint, the `pastr.run` picker, positional slots,
+   `pastr.shell`.
+8. **Agent prompts** — the §7.3 three-call sequence, `send` semantics,
+   `prompt_file`.
+9. **`pastr.status`, `pastr.logs`, `pastr.open`.**
+10. **README reconciliation** — the README is already written and is the
+    user-facing contract; check what shipped against it and correct whichever is
+    wrong.
 
-Steps 1–4 are the product. 5–8 make it pleasant.
+Steps 1–5 are the product. 6–10 make it pleasant.
+
+Steps 3 and 4 are independent and could be built in either order; 3 is listed
+first because it is smaller, entirely pure, and makes step 5's environment
+contract concrete before the allocator's complexity lands on top of it.
 
 ---
 
@@ -861,7 +1255,7 @@ runs `[[build]]`, so the build step has to be able to *acquire* a binary, not
 only compile one.
 
 ```
-src/            main.rs, config.rs, event.rs, runner.rs, report.rs, herdr.rs
+src/            main.rs, config.rs, env.rs, event.rs, launcher.rs, report.rs, herdr.rs
 src/alloc/      lock.rs, ledger.rs, probe.rs, claim.rs
 scripts/build.sh
 bin/pastr       produced by build.sh; gitignored
