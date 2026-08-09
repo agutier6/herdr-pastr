@@ -601,7 +601,7 @@ correct: ports are allocated where the services actually bind, and the ledger
 sits beside them.
 
 Reaching those ports from your laptop is a separate problem, and not one pastr
-tries to solve. Use [`go-min/herdr-fwd`](https://github.com/go-min/herdr-fwd).
+tries to solve. You'll want some form of SSH port forwarding.
 
 ---
 

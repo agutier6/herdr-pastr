@@ -1137,8 +1137,8 @@ Requirements that follow:
 - **Invoke Herdr via `$HERDR_BIN_PATH`**, never a bare `herdr` from `PATH`; the
   server's binary may not be on the remote shell's path.
 - **Paths are server-side.** Never resolve a worktree path against local state.
-- Port *reachability* from the client is out of scope. Point users at
-  `go-min/herdr-fwd` for loopback forwarding; do not reimplement it.
+- Port *reachability* from the client is out of scope. Do not reimplement
+  forwarding; leave the choice of tooling to the user.
 - Declare `platforms = ["macos", "linux"]` and mean it — do not silently break
   on Linux servers because development happened on macOS. `flock` availability
   differs; §5.3's `mkdir` lock avoids the question entirely.
