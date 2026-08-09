@@ -1,4 +1,4 @@
-# pastr — build brief
+# paddock — build brief
 
 **Status:** design, not yet implemented. This document is the contract to build against.
 **Date:** 2026-08-08
@@ -6,7 +6,7 @@
 
 ---
 
-## 1. What pastr is
+## 1. What paddock is
 
 Herdr creates git worktrees and opens each as a workspace, but ships no port
 allocator and no per-repo run scripts. On a machine running several worktrees of
@@ -14,13 +14,13 @@ the same repo that gap bites immediately: two dev servers race for `:3000`, two
 Docker stacks collide on the same volumes, and nothing runs when a worktree is
 created.
 
-pastr owns exactly one thing: **allocating a worktree's ports, resolving the
+paddock owns exactly one thing: **allocating a worktree's ports, resolving the
 environment that follows from them, and launching things with that environment
 already in place.**
 
 1. **Port allocation** — each worktree gets a contiguous, exclusive block.
 2. **Environment** — those ports, plus declared static values, injected into
-   everything pastr launches. No `.env` file, written or read.
+   everything paddock launches. No `.env` file, written or read.
 3. **Lifecycle hooks** — `worktree.created` / `.opened` / `.removed` dispatch to
    setup and teardown scripts the *repo* owns, for work that ports alone cannot do.
 4. **Scripts** — commands *and agent prompts* declared in the repo, opened in
@@ -28,20 +28,20 @@ already in place.**
 5. **Links** — where the services live, declared rather than detected, and
    announced once the port actually answers.
 
-All of it is declared in one repo-owned file, `.pastr.toml`, optionally overlaid
-by an untracked `.pastr.local.toml` (§4.7).
+All of it is declared in one repo-owned file, `.paddock.toml`, optionally overlaid
+by an untracked `.paddock.local.toml` (§4.7).
 
 ### Non-goals
 
-- pastr does not know what a dev server, a database, or a `.env` file is. It
+- paddock does not know what a dev server, a database, or a `.env` file is. It
   computes ports, resolves the environment they imply, and hands both to things
   the repo declares. Every project-specific decision lives in the repo.
-- pastr ships **no prompts**, no port conventions, and no opinion about what
+- paddock ships **no prompts**, no port conventions, and no opinion about what
   `dev` means. Prompts encode a team's conventions and would rot inside a
   released binary; the README carries a cookbook to copy instead.
-- pastr does not manage worktree creation. `herdr worktree create` already does
-  that; pastr reacts to it.
-- pastr does not supervise processes. A pane's command is the pane's business,
+- paddock does not manage worktree creation. `herdr worktree create` already does
+  that; paddock reacts to it.
+- paddock does not supervise processes. A pane's command is the pane's business,
   and a prompt is fire-and-forget — there is no waiting for an agent to finish
   (§13).
 
@@ -52,13 +52,13 @@ plugin (v0.30.1) with a spec-driven repo much like this one. It independently
 arrived at §15's download-prebuilt-with-source-fallback build, and several of its
 hard-won details are adopted below and credited where they appear. Read
 `herdr/install.sh`, `src/browser.rs`, and `specs/markdown.md` before building the
-corresponding parts of pastr.
+corresponding parts of paddock.
 
 `qdentity/herdr-worktree-lifecycle` solves item 2 alone and is worth reading —
 its repo-owned-wrapper ABI and its rule that *identity derives from the worktree
 path, not the branch* are both correct and are adopted here. Nothing in the
 Herdr marketplace (536 plugins as of 2026-08-08) does item 1; the plugin docs
-state plainly that there is no port allocation API. That is why pastr exists.
+state plainly that there is no port allocation API. That is why paddock exists.
 
 ---
 
@@ -85,7 +85,7 @@ layout_updated
 Manifest `[[events]]` uses the dotted spelling (`worktree.created`); the wire
 protocol uses the underscored spelling (`worktree_created`). Expect both.
 
-pastr subscribes to exactly three.
+paddock subscribes to exactly three.
 
 ### 2.2 Event payloads
 
@@ -143,8 +143,8 @@ accepted — linking a directory without it fails with `plugin_manifest_not_foun
 and `plugin.toml` / `manifest.toml` / `herdr.toml` are all rejected.
 
 ```toml
-id = "ai.artu.pastr"          # ASCII letters, digits, dot, colon, underscore, hyphen
-name = "pastr"
+id = "ai.artu.paddock"          # ASCII letters, digits, dot, colon, underscore, hyphen
+name = "paddock"
 version = "0.1.0"
 min_herdr_version = "0.8.0"
 description = "..."
@@ -154,24 +154,24 @@ platforms = ["macos", "linux"]
 command = ["./scripts/build.sh"]     # see §15
 
 [[startup]]                    # once per enabled plugin, after session restore; async
-command = ["bin/pastr", "startup"]
+command = ["bin/paddock", "startup"]
 
 [[events]]
 on = "worktree.created"
-command = ["bin/pastr", "hook"]
+command = ["bin/paddock", "hook"]
 
 [[actions]]
 id = "dev"
 title = "Run dev"
 contexts = ["workspace"]
-command = ["bin/pastr", "action"]    # which action arrives in HERDR_PLUGIN_ACTION_ID
+command = ["bin/paddock", "action"]    # which action arrives in HERDR_PLUGIN_ACTION_ID
 
 [[panes]]
 id = "runner"
-title = "pastr"
+title = "paddock"
 placement = "split"            # overlay | popup | split | tab | zoomed
 # Absolute, unlike the entries above: pane cwd is NOT the plugin root. See below.
-command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/pastr\" pane"]
+command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/paddock\" pane"]
 width  = "80%"                 # cells (number) or percent (string)
 height = "80%"
 ```
@@ -185,7 +185,7 @@ commands were `bin/probe.sh`, `./bin/probe.sh`, and
 `argv[0]` absolutized to `<plugin_root>/bin/probe.sh` and `pwd` at
 `<plugin_root>`.
 
-So `command = ["bin/pastr", "hook"]` works exactly as written above, and the
+So `command = ["bin/paddock", "hook"]` works exactly as written above, and the
 `sh -c` wrapper that would otherwise be required — costing a shell fork on every
 one of §3.1's machine-wide no-op invocations — is not needed.
 
@@ -197,12 +197,20 @@ by setting cwd to the worktree.
 plugin's documented experience across 30 releases rather than something measured
 here, and both should be treated as true until contradicted:
 
-- **`[[panes]]` commands do not get plugin-root cwd.** Its manifest comment reads
-  *"the pane's cwd is the repo under review (not the plugin root) and the binary
-  isn't on PATH"*, and it therefore uses
+- **`[[panes]]` commands cannot rely on plugin-root cwd.** `herdr-reviewr`'s
+  manifest comment reads *"the pane's cwd is the repo under review (not the
+  plugin root) and the binary isn't on PATH"*, and it uses
   `command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/herdr-reviewr\""]`.
-  §7.2 adopts the same form. The shell fork is irrelevant there — a pane is a
-  long-lived interactive thing, not one of §3.1's hot-path no-ops.
+  `go-min/herdr-fwd` contradicts this — its panes use a plain relative
+  `["./target/release/herdr-fwd-plugin", …]` and evidently work.
+
+  The likely reconciliation is `--cwd`: `herdr plugin pane open --cwd PATH`
+  overrides the pane's working directory, reviewr passes it and herdr-fwd does
+  not. **paddock passes `--cwd <worktree>` (§7.2), which puts it firmly in
+  reviewr's case**, so the absolute form is required. Which of
+  resolve-then-chdir or chdir-then-exec Herdr actually does is unverified; the
+  absolute form is correct under both, and a pane is a long-lived interactive
+  thing where an extra shell fork costs nothing — unlike §3.1's hot path.
 - **`[[build]]` commands may not receive the runtime environment at all.** Its
   installer resolves the plugin root from *the script's own location* rather than
   `$HERDR_PLUGIN_ROOT`, noting "build commands may not receive the runtime env."
@@ -219,16 +227,16 @@ plugin-root cwd.
 > plugin v1."
 
 Actions are **fixed in the manifest**. A plugin cannot register one action per
-script found in a `.pastr.toml` it has not read yet. And the CLI is
+script found in a `.paddock.toml` it has not read yet. And the CLI is
 `herdr plugin action invoke <action_id> [--plugin ID]` — **no argument passing**.
 
 So the run-script surface cannot be "one action per script." §7 resolves this
-with a picker (`pastr.run`) plus nine **positional** accelerators, `pastr.1` …
-`pastr.9`, which a repo's own scripts map onto in declaration order.
+with a picker (`paddock.run`) plus nine **positional** accelerators, `paddock.1` …
+`paddock.9`, which a repo's own scripts map onto in declaration order.
 
-An earlier draft used a fixed vocabulary of named slots — `pastr.dev`,
-`pastr.test`, `pastr.lint` — and that was a mistake worth recording. It made
-pastr's opinion about script names part of its API, forced repos whose command
+An earlier draft used a fixed vocabulary of named slots — `paddock.dev`,
+`paddock.test`, `paddock.lint` — and that was a mistake worth recording. It made
+paddock's opinion about script names part of its API, forced repos whose command
 is `serve` to write `slot = "dev"`, and bought nothing: positional slots satisfy
 the same fixed-action constraint while leaving naming entirely to the repo.
 
@@ -264,10 +272,10 @@ HERDR_BIN_PATH           ~/.local/bin/herdr
 
 Both directories are created at link time and **survive `plugin unlink`** —
 Herdr does not garbage-collect them, so a reinstall inherits whatever was there
-before. For pastr that is the behavior we want, since the port ledger should
+before. For paddock that is the behavior we want, since the port ledger should
 outlive a plugin upgrade, but it is worth knowing rather than discovering.
 
-### 2.6 CLI surface pastr calls
+### 2.6 CLI surface paddock calls
 
 ```
 herdr plugin pane open --plugin ID --entrypoint ID
@@ -309,12 +317,12 @@ Three consequences, and they shape §7 entirely:
 
 - **There is no workspace-scoped environment that new panes inherit.** Herdr is
   not Conductor; a plugin cannot contribute env to the workspace at large.
-- **pastr can never reach the workspace Herdr made for a worktree.**
-  `herdr worktree create` accepts no `--env`, and pastr only learns the workspace
+- **paddock can never reach the workspace Herdr made for a worktree.**
+  `herdr worktree create` accepts no `--env`, and paddock only learns the workspace
   exists after `worktree_created` has already fired. The default pane, and any
   split the user makes by hand, are permanently out of reach.
-- **What pastr launches, pastr owns.** Every script, prompt, hook, and picker is
-  spawned by pastr with the full environment set. §7.4 covers the two shims that
+- **What paddock launches, paddock owns.** Every script, prompt, hook, and picker is
+  spawned by paddock with the full environment set. §7.4 covers the two shims that
   reach ad-hoc terminals.
 
 `LayoutNode.env` also appears in *success responses*, so Herdr persists each
@@ -362,12 +370,12 @@ Six modules, each independently testable, none aware of any specific project.
     ┌─────────────────┼──────────────────┐
     │ [[events]]      │ [[actions]]      │ [[panes]]
     ▼                 ▼                  ▼
- pastr hook       pastr action        pastr pane
+ paddock hook       paddock action        paddock pane
     │                 │                  │
     └────────┬────────┴──────────────────┘
              ▼
       ┌──────────────┐
-      │  config      │  load + merge .pastr.toml / .local, or exit 0
+      │  config      │  load + merge .paddock.toml / .local, or exit 0
       ├──────────────┤
       │  allocator   │  ledger + lock + probe → port block
       ├──────────────┤
@@ -379,12 +387,12 @@ Six modules, each independently testable, none aware of any specific project.
       └──────────────┘
 ```
 
-- **config** — finds `.pastr.toml` and `.pastr.local.toml` at the worktree root,
+- **config** — finds `.paddock.toml` and `.paddock.local.toml` at the worktree root,
   parses, merges (§4.7), validates, applies defaults. **Neither file present ⇒
   exit 0 silently** on an event; §3.1 for the action exception.
 - **allocator** — owns the ledger, and is the only module that touches a lock.
   Generic over an injected port probe, against a real filesystem (§12).
-- **env** — resolves `[ports.names]`, `PASTR_*`, and `[env]` into a single
+- **env** — resolves `[ports.names]`, `PADDOCK_*`, and `[env]` into a single
   variable set, in dependency order, erroring on cycles and undefined references
   (§4.3). Pure: config and a block in, a map out.
 - **launcher** — assembles the §6 environment contract and spawns: hook
@@ -399,11 +407,11 @@ asymmetry — and it has to be testable without spawning anything.
 
 ### 3.1 The global-plugin rule
 
-Installed and linked plugins are **global to the user**, not per-repo. pastr
+Installed and linked plugins are **global to the user**, not per-repo. paddock
 will receive `worktree.created` for every repo on the machine.
 
 > **Every event hook must exit 0, silently, when the worktree has neither
-> `.pastr.toml` nor `.pastr.local.toml`.** No log, no notification, no state
+> `.paddock.toml` nor `.paddock.local.toml`.** No log, no notification, no state
 > written.
 
 This is the single most important behavioural requirement. A plugin that is
@@ -411,7 +419,7 @@ noisy or slow in unrelated repos will be uninstalled.
 
 **The rule binds events, not actions.** An explicitly invoked action is a
 deliberate request, and silence there is indistinguishable from an uninstalled
-plugin, a disabled plugin, or a typo'd filename. `pastr.status` in an
+plugin, a disabled plugin, or a typo'd filename. `paddock.status` in an
 unconfigured repo must report what it looked for and where it looked. The
 distinction is the one that matters: events arrive unbidden for every repo on
 the machine, actions never do.
@@ -421,8 +429,8 @@ the machine, actions never do.
 **Rust** — one binary with subcommands, no interpreter, no runtime dependencies.
 
 Rationale: Herdr spawns a fresh process per event, and §3.1 means the
-overwhelming majority of those spawns are `stat(".pastr.toml") → ENOENT →
-exit 0` for repos that have nothing to do with pastr. A compiled binary makes
+overwhelming majority of those spawns are `stat(".paddock.toml") → ENOENT →
+exit 0` for repos that have nothing to do with paddock. A compiled binary makes
 that no-op cost ~1–3 ms rather than the ~40 ms an interpreter start costs.
 
 Two further arguments decided it over TypeScript:
@@ -449,9 +457,9 @@ and `libc` supplies only the process-group kill that `std` cannot express.
 
 ---
 
-## 4. `.pastr.toml`
+## 4. `.paddock.toml`
 
-Repo-owned, committed, at the repo root. An untracked `.pastr.local.toml` beside
+Repo-owned, committed, at the repo root. An untracked `.paddock.local.toml` beside
 it overlays personal and machine-specific values (§4.7).
 
 ```toml
@@ -471,7 +479,7 @@ dev = { command = "pnpm dev", placement = "tab" }
 ```
 
 That is a complete, working file. Everything below is optional — in particular
-`[hooks]`, which most repos no longer need now that pastr injects the
+`[hooks]`, which most repos no longer need now that paddock injects the
 environment directly.
 
 ### 4.1 `[ports]`
@@ -506,16 +514,16 @@ inside the block are reserved regardless.
 
 ### 4.2 `[env]`
 
-Static values, committed with the repo, injected into everything pastr launches.
+Static values, committed with the repo, injected into everything paddock launches.
 
 ```toml
 [env]
 NODE_ENV             = "development"
 WEB_URL              = "http://localhost:$WEB_PORT"
-COMPOSE_PROJECT_NAME = "$PASTR_ID"
+COMPOSE_PROJECT_NAME = "$PADDOCK_ID"
 ```
 
-`COMPOSE_PROJECT_NAME = "$PASTR_ID"` is worth noticing: it is §5.1's identity
+`COMPOSE_PROJECT_NAME = "$PADDOCK_ID"` is worth noticing: it is §5.1's identity
 rule expressed in one committed line, replacing a setup hook that would
 otherwise exist only to namespace Docker resources.
 
@@ -524,9 +532,9 @@ otherwise exist only to namespace Docker resources.
 Applies to `[env]` values, `[links]` urls, and inline `prompt` strings.
 
 - Syntax is `$VAR` and `${VAR}`; `$$` is a literal dollar.
-- The reference set is **closed**: `[ports.names]` keys, the `PASTR_*` variables
+- The reference set is **closed**: `[ports.names]` keys, the `PADDOCK_*` variables
   of §6, and other `[env]` keys. The ambient environment is deliberately out of
-  scope — a committed `.pastr.toml` must resolve identically on every machine or
+  scope — a committed `.paddock.toml` must resolve identically on every machine or
   fail loudly, never differ silently.
 - Resolution follows the dependency graph, not file order.
 - A cycle is a hard error that names the cycle.
@@ -596,22 +604,22 @@ migrations. Omit the section entirely if you have none.
 
 ```toml
 [hooks]
-setup      = "scripts/pastr/setup.sh"     # worktree.created
-reopen     = "scripts/pastr/setup.sh"     # worktree.opened; defaults to setup
-teardown   = "scripts/pastr/teardown.sh"  # worktree.removed
+setup      = "scripts/paddock/setup.sh"     # worktree.created
+reopen     = "scripts/paddock/setup.sh"     # worktree.opened; defaults to setup
+teardown   = "scripts/paddock/teardown.sh"  # worktree.removed
 timeout_ms = 900000                        # optional, default 15 min
 ```
 
-### 4.7 `.pastr.local.toml`
+### 4.7 `.paddock.local.toml`
 
-Untracked, beside `.pastr.toml`, merged over it.
+Untracked, beside `.paddock.toml`, merged over it.
 
 - Tables merge key by key; scalars replace; **arrays replace whole**, because
   merging arrays is always ambiguous.
 - `version` is optional here; if present it must match.
-- **Either file alone activates pastr.** A repo with only `.pastr.local.toml`
-  works — which is how someone adopts pastr without committing anything.
-- pastr warns if `.pastr.local.toml` is tracked in git.
+- **Either file alone activates paddock.** A repo with only `.paddock.local.toml`
+  works — which is how someone adopts paddock without committing anything.
+- paddock warns if `.paddock.local.toml` is tracked in git.
 
 This turns `[env]`'s sensitive/non-sensitive split from a convention into a
 structural property: the committed file holds shared values, the local file
@@ -620,8 +628,8 @@ previously deferred as per-user overrides — a personal `range`, a personal
 `[agent] kind`.
 
 A future user-global layer in `HERDR_PLUGIN_CONFIG_DIR` slots *underneath* both
-without a breaking change. Order: defaults < user-global < `.pastr.toml` <
-`.pastr.local.toml`.
+without a breaking change. Order: defaults < user-global < `.paddock.toml` <
+`.paddock.local.toml`.
 
 ### 4.8 Validation rules
 
@@ -664,7 +672,7 @@ database instances — by an identity string. If that identity were derived from
 the port block, then reallocating ports would orphan every volume. So:
 
 ```
-PASTR_ID = <sanitized repo_name>_<sha256(realpath(worktree))[0..8]>
+PADDOCK_ID = <sanitized repo_name>_<sha256(realpath(worktree))[0..8]>
 ```
 
 Stable across port reallocation, across branch rename, across server restart.
@@ -827,7 +835,7 @@ claim(worktreePath, cfg) -> Block
 ```
 
 **Compare intervals, not bases.** `block_size` comes from each repo's own
-committed `.pastr.toml`, and one ledger holds entries from every repo on the
+committed `.paddock.toml`, and one ledger holds entries from every repo on the
 machine, so blocks differ in size. Repo A holding `[3100, 3110)` does not stop a
 repo with `block_size = 4` from landing on base 3104 — that equals no existing
 base, yet `[3104, 3108)` sits inside A's block. The probe only catches this when
@@ -883,9 +891,9 @@ the hook entirely in that case.
 
 ## 6. Hook ABI
 
-The contract between pastr and any repo. Keep it stable; version it if it must change.
+The contract between paddock and any repo. Keep it stable; version it if it must change.
 
-**Invocation:** the hook path from `.pastr.toml`, no positional arguments.
+**Invocation:** the hook path from `.paddock.toml`, no positional arguments.
 **cwd:** the worktree root. (`qdentity/herdr-worktree-lifecycle` inherits the
 plugin root instead and passes paths positionally; setting cwd is friendlier and
 removes a class of bug. Hooks may still rely on the env vars rather than cwd.)
@@ -894,36 +902,36 @@ when one is attached.
 
 | Variable | Notes |
 |---|---|
-| `PASTR_EVENT` | `created` \| `opened` \| `removed` |
-| `PASTR_WORKTREE` | realpath of this worktree — also cwd |
-| `PASTR_PRIMARY` | realpath of the primary checkout (`repo_root`) |
-| `PASTR_BRANCH` | may be **empty** (detached HEAD) |
-| `PASTR_REPO_KEY` | Herdr's repo key |
-| `PASTR_ID` | stable identity, §5.1 |
-| `PASTR_WORKSPACE_ID` | may be empty on `removed` |
-| `PASTR_PORT_BASE` | first port of the block |
-| `PASTR_PORT_COUNT` | `block_size` |
-| `PASTR_PORTS` | comma-separated full block, e.g. `3110,3111,…,3119` |
+| `PADDOCK_EVENT` | `created` \| `opened` \| `removed` |
+| `PADDOCK_WORKTREE` | realpath of this worktree — also cwd |
+| `PADDOCK_PRIMARY` | realpath of the primary checkout (`repo_root`) |
+| `PADDOCK_BRANCH` | may be **empty** (detached HEAD) |
+| `PADDOCK_REPO_KEY` | Herdr's repo key |
+| `PADDOCK_ID` | stable identity, §5.1 |
+| `PADDOCK_WORKSPACE_ID` | may be empty on `removed` |
+| `PADDOCK_PORT_BASE` | first port of the block |
+| `PADDOCK_PORT_COUNT` | `block_size` |
+| `PADDOCK_PORTS` | comma-separated full block, e.g. `3110,3111,…,3119` |
 | *each `[ports.names]` key* | resolved absolute port, e.g. `DASHBOARD_PORT=3110` |
 | *each `[env]` key* | resolved value, e.g. `WEB_URL=http://localhost:3110` |
-| `PASTR_FORCED` | `1` on a forced removal |
+| `PADDOCK_FORCED` | `1` on a forced removal |
 
 Exit non-zero to fail the hook. Failure surfaces as a notification plus a
 `setup failed` sidebar token; it never blocks Herdr.
 
 **Nothing needs persisting.** An earlier draft had each repo's setup hook write
-the block into a `.env`; that is gone. pastr injects this same environment into
+the block into a `.env`; that is gone. paddock injects this same environment into
 every script, prompt, and pane it launches (§7), so `pnpm dev` works with no
 wrapper and no file. Hooks now exist only for work the environment cannot do by
 itself — bringing up Docker, seeding a database — and a repo needing none may
 declare none.
 
-pastr does write `<worktree>/.pastr/env.sh` on `created` and `opened`, mode
+paddock does write `<worktree>/.paddock/env.sh` on `created` and `opened`, mode
 `0600`, but that file is solely for the §7.4 shell shim. It is not part of this
 ABI, nothing reads it back, and hooks must not depend on it. It is written even
 when no hook exists, because the repos most likely to want the shim are exactly
 those with no hooks at all. It can contain secrets drawn from
-`.pastr.local.toml`, hence the mode; pastr refuses to write it into a directory
+`.paddock.local.toml`, hence the mode; paddock refuses to write it into a directory
 whose permissions it cannot set.
 
 ---
@@ -937,20 +945,21 @@ and no more:
 
 | Action id | Purpose |
 |---|---|
-| `pastr.run` | **picker** — every `[scripts.*]` with its icon and label |
-| `pastr.1` … `pastr.9` | run the script at that position |
-| `pastr.open` | **picker** — every `[links.*]` |
-| `pastr.shell` | a pane with the environment injected (§7.4) |
-| `pastr.setup` `pastr.teardown` | re-run lifecycle hooks by hand |
-| `pastr.status` | config found, port block, ledger entry, live probe |
-| `pastr.logs` | tail this worktree's most recent hook log |
+| `paddock.run` | **picker** — every `[scripts.*]` with its icon and label |
+| `paddock.1` … `paddock.9` | run the script at that position |
+| `paddock.open` | **picker** — every `[links.*]` |
+| `paddock.forward` | emit the `ssh -L` command for this worktree's block (§7.7) |
+| `paddock.shell` | a pane with the environment injected (§7.4) |
+| `paddock.setup` `paddock.teardown` | re-run lifecycle hooks by hand |
+| `paddock.status` | config found, port block, ledger entry, live probe |
+| `paddock.logs` | tail this worktree's most recent hook log |
 
-Positional rather than named: see §2.4 for why the earlier `pastr.dev` scheme
+Positional rather than named: see §2.4 for why the earlier `paddock.dev` scheme
 was wrong. One consequence worth stating — because the bindings are positional,
-a single set of user keybindings works across every repo, since `pastr.1` means
+a single set of user keybindings works across every repo, since `paddock.1` means
 "this repo's first script" wherever it is invoked.
 
-An out-of-range slot (`pastr.7` in a repo declaring four scripts) notifies and
+An out-of-range slot (`paddock.7` in a repo declaring four scripts) notifies and
 exits 0. Per §3.1 these actions always speak, including in unconfigured repos.
 
 Both pickers run inside a Herdr pane, so a plain TTY menu suffices and `fzf`
@@ -963,7 +972,7 @@ Keybindings are user config, documented in the README, never shipped:
 [[keys.command]]
 key  = "prefix+alt+r"
 type = "plugin_action"
-command = "pastr.run"
+command = "paddock.run"
 ```
 
 ### 7.2 Launching a command
@@ -971,18 +980,18 @@ command = "pastr.run"
 One static `[[panes]]` entrypoint, parameterised by env:
 
 ```
-herdr plugin pane open --plugin ai.artu.pastr --entrypoint runner \
-  --placement <from .pastr.toml, default split> \
+herdr plugin pane open --plugin ai.artu.paddock --entrypoint runner \
+  --placement <from .paddock.toml, default split> \
   --cwd <worktree> \
-  --env PASTR_SCRIPT=<name> --env WEB_PORT=… --env WEB_URL=… …
+  --env PADDOCK_SCRIPT=<name> --env WEB_PORT=… --env WEB_URL=… …
 ```
 
 Note the manifest's `[[panes]]` entry uses the absolute
-`sh -c 'exec "$HERDR_PLUGIN_ROOT/bin/pastr" pane'` form rather than the bare
+`sh -c 'exec "$HERDR_PLUGIN_ROOT/bin/paddock" pane'` form rather than the bare
 relative path used by events and actions, because pane cwd is not the plugin
 root (§2.3).
 
-`pastr pane` reads `PASTR_SCRIPT`, resolves the entry, and **replaces itself**
+`paddock pane` reads `PADDOCK_SCRIPT`, resolves the entry, and **replaces itself**
 via `CommandExt::exec`, so the pane *is* the process — signals, exit codes, and
 Ctrl-C behave as expected and Herdr's own pane lifecycle applies, with no
 supervising parent left behind.
@@ -1009,7 +1018,7 @@ difference from §7.2 that is a consequence of the platform, not a preference.
 
 **`send` governs step 3 only, and only for `target = "focused"`.** A `"new"`
 agent is idle by construction, since step 2 has already waited for readiness.
-On `send_timeout_ms` expiry pastr reports and **does not send**: interleaving
+On `send_timeout_ms` expiry paddock reports and **does not send**: interleaving
 into a turn already in progress after a long wait is worse than not sending, and
 Herdr's own prompt-wait explicitly does not track turn boundaries (§2.8).
 
@@ -1022,27 +1031,27 @@ which is the feature's best use. A file-based prompt that needs this worktree's
 values does not need interpolation: the agent process already holds them in its
 environment and can read them itself.
 
-pastr does not wait for the agent to finish. See §13.
+paddock does not wait for the agent to finish. See §13.
 
 ### 7.4 Reaching ad-hoc terminals
 
 §2.7 means the default pane and any user-made split are unreachable. Two shims,
 both small, neither mandatory:
 
-- **`pastr.shell`** — opens a pane with the environment injected. No files, no
+- **`paddock.shell`** — opens a pane with the environment injected. No files, no
   setup, no gitignore entry. The zero-configuration answer.
-- **The shell shim** — pastr writes `<worktree>/.pastr/env.sh` (§6), and the user
+- **The shell shim** — paddock writes `<worktree>/.paddock/env.sh` (§6), and the user
   adds one line to their shell rc, once:
 
   ```sh
-  [ -n "$HERDR_ENV" ] && [ -r .pastr/env.sh ] && . .pastr/env.sh
+  [ -n "$HERDR_ENV" ] && [ -r .paddock/env.sh ] && . .paddock/env.sh
   ```
 
   Herdr opens worktree panes with `cwd` at the worktree root, so every terminal
-  in a pastr worktree then carries the environment. This is the closest
+  in a paddock worktree then carries the environment. This is the closest
   available approximation of Conductor's blanket injection.
 
-Both degrade gracefully: without either, everything pastr launches still works.
+Both degrade gracefully: without either, everything paddock launches still works.
 
 ### 7.5 Links
 
@@ -1054,12 +1063,12 @@ Four surfaces, in descending order of ambition:
 | Banner in the script's pane | plain text, full URLs |
 | The pane's tab | `pane.report_metadata` — `title`, e.g. `dev · :3110` |
 | Workspace sidebar | `workspace.report_metadata` token for the `primary` link |
-| `pastr.open` | popup picker, then §7.6 |
+| `paddock.open` | popup picker, then §7.6 |
 
 **Announce on readiness, not on launch.** The allocator's probe run in reverse
 answers "is anything listening yet?", so the banner appears when the service
 actually accepts a connection. Conductor scrapes output and guesses, which is
-why it offers the wrong app; pastr knows *which* port because the repo named it,
+why it offers the wrong app; paddock knows *which* port because the repo named it,
 and *when* because it probed.
 
 **OSC 8 does not work — measured, and independently confirmed.** Herdr's terminal
@@ -1069,13 +1078,13 @@ but renders no link affordance: parsed and discarded, not unsupported.
 *"No terminal hyperlink escapes (OSC 8). A link acts through the click, never the
 emitted text."* There is no hyperlink path, and the banner is plain text.
 
-**Why pastr cannot have a clickable banner at all**, where reviewr can. reviewr's
+**Why paddock cannot have a clickable banner at all**, where reviewr can. reviewr's
 clickable `status #226 ↗` chip works because reviewr *owns* its pane: it runs a
-TUI, captures mouse events, and calls its own opener on click. pastr's banner is
+TUI, captures mouse events, and calls its own opener on click. paddock's banner is
 printed into a pane that then runs **the user's** command — `pnpm dev` owns that
-terminal, and pastr is not there to receive a click. Clickability would require
-pastr to become a persistent TUI wrapping every script, which is a different and
-much larger product. `pastr.open` is the deliberate answer instead.
+terminal, and paddock is not there to receive a click. Clickability would require
+paddock to become a persistent TUI wrapping every script, which is a different and
+much larger product. `paddock.open` is the deliberate answer instead.
 
 **Print full URLs, not abbreviated ports** — `http://localhost:3110`, not
 `:3110`. Herdr draws its own cells into the user's real terminal, and terminals
@@ -1085,7 +1094,7 @@ remaining clickability story, and it costs nothing but a longer string.
 
 ### 7.6 Opening a link
 
-`pastr.open` picks a link. What happens next has to survive a server with no GUI
+`paddock.open` picks a link. What happens next has to survive a server with no GUI
 at all (§8), so it is configurable:
 
 | `[links] open` | Behavior |
@@ -1096,18 +1105,48 @@ at all (§8), so it is configurable:
 | `"off"` | the picker still lists links; selecting one does nothing |
 
 `"auto"` handles the case that actually bites — a remote Linux server with no
-display — without requiring anyone to configure it. `.pastr.local.toml` is the
+display — without requiring anyone to configure it. `.paddock.local.toml` is the
 right home for an override, since "my server is remote" is a property of the
 machine, not of the repo.
+
+### 7.7 Forwarding ports from a remote server
+
+Under `--remote`, paddock allocates ports on a machine the user's laptop cannot
+reach. It cannot open the tunnel itself (§8) — but it is the only thing that
+knows *which* ports were allocated, and assembling that list by hand is the
+tedious part.
+
+`paddock.forward` emits the exact command:
+
+```
+ssh -N -L 3110:localhost:3110 -L 3111:localhost:3111 you@server
+```
+
+The SSH target is not in §2.5's environment, so it comes from config:
+
+```toml
+[remote]
+host = "you@server"
+```
+
+`.paddock.local.toml` is its home — the target is a property of the machine, not
+the repo. With no `[remote] host`, emit the command with an `<ssh-target>`
+placeholder and name the file to set it in, rather than failing.
+
+**Guard the host string**, for the same reason §7.6 guards urls and with more at
+stake: it is interpolated into a command line, and `[remote]` *can* be set in the
+committed file. Reject whitespace, shell metacharacters, and control characters
+rather than passing it through. A `host` of `x; rm -rf ~` must never become a
+command paddock hands anyone to paste.
 
 Probe for the opener on `PATH` and take the first that exists — `open`, then
 `xdg-open` — and error clearly when neither is present rather than failing
 silently. This mirrors `herdr-reviewr`'s `src/browser.rs`.
 
 **Guard the URL before it reaches the opener.** This is not optional, and it is
-the one place pastr handles genuinely untrusted input: `[links]` urls come from a
-repo's committed `.pastr.toml`, so cloning a repository and invoking
-`pastr.open` would otherwise hand an arbitrary string to the operating system's
+the one place paddock handles genuinely untrusted input: `[links]` urls come from a
+repo's committed `.paddock.toml`, so cloning a repository and invoking
+`paddock.open` would otherwise hand an arbitrary string to the operating system's
 URL handler. Adopt reviewr's `openable_url` rule:
 
 - `http://` or `https://` only, case-insensitive, with something after the
@@ -1126,7 +1165,7 @@ The guard runs at open time, not only at validation time, since interpolation
 Herdr supports `herdr --remote <ssh-target>`. Plugin hooks execute **on the
 machine running the server**, which is exactly right: ports are allocated where
 the services actually bind, and the ledger sits beside them in
-`HERDR_PLUGIN_STATE_DIR`. This is the strongest argument for pastr being a
+`HERDR_PLUGIN_STATE_DIR`. This is the strongest argument for paddock being a
 plugin rather than a wrapper script — a local wrapper would allocate against the
 wrong machine's port space.
 
@@ -1137,8 +1176,13 @@ Requirements that follow:
 - **Invoke Herdr via `$HERDR_BIN_PATH`**, never a bare `herdr` from `PATH`; the
   server's binary may not be on the remote shell's path.
 - **Paths are server-side.** Never resolve a worktree path against local state.
-- Port *reachability* from the client is out of scope. Do not reimplement
-  forwarding; leave the choice of tooling to the user.
+- Port *reachability* from the client is out of scope **as a tunnel**; §7.7
+  emits the command instead. paddock structurally cannot open a forward itself:
+  plugin commands run on the server, an `ssh -L` forward must be initiated from
+  the client, and Herdr exposes no forwarding API — the schema contains no
+  `ssh`, `forward`, or `tunnel` anywhere, and `go-min/herdr-fwd` says the same
+  in its limitations: *"Herdr does not expose its private ControlPath or a
+  port-forward API."* §13 records what building a real one would take.
 - Declare `platforms = ["macos", "linux"]` and mean it — do not silently break
   on Linux servers because development happened on macOS. `flock` availability
   differs; §5.3's `mkdir` lock avoids the question entirely.
@@ -1150,10 +1194,10 @@ Requirements that follow:
 Failures happen inside an async hook with no attached terminal, so reporting is
 not optional.
 
-- **Logs** — `$HERDR_PLUGIN_STATE_DIR/logs/<PASTR_ID>/<event>-<ts>.log`, keeping
-  the most recent 20 per worktree. Never log in a repo without `.pastr.toml`.
+- **Logs** — `$HERDR_PLUGIN_STATE_DIR/logs/<PADDOCK_ID>/<event>-<ts>.log`, keeping
+  the most recent 20 per worktree. Never log in a repo without `.paddock.toml`.
 - **Notification** — one per completed hook: result, duration, allocated block.
-- **Sidebar token** — `herdr workspace report-metadata --token pastr=…` showing
+- **Sidebar token** — `herdr workspace report-metadata --token paddock=…` showing
   `setup…` while running, the port block on success, `setup failed` on failure.
   `WorkspaceInfo.tokens` caps at **16 entries**, with keys matching
   `^[A-Za-z0-9_-]{1,32}$` — the `32` is the key length, not the entry count.
@@ -1161,7 +1205,7 @@ not optional.
   on an individual pane, which is the better surface for anything that describes
   one running script rather than the whole workspace.
 - **Link banners** — §7.5, printed into a script's pane once its port answers.
-- **`pastr.status`** — for a human: the plugin version, **which config files were
+- **`paddock.status`** — for a human: the plugin version, **which config files were
   found and where it looked**, the block, the ledger entry, and a live probe of
   what is actually listening on each port. The config-discovery line is what
   makes a typo'd filename diagnosable rather than indistinguishable from an
@@ -1176,8 +1220,8 @@ that `herdr plugin install` will overwrite.
 
 | Situation | Required behaviour |
 |---|---|
-| No `.pastr.toml` | exit 0, silently, no state written |
-| Malformed `.pastr.toml` | notify with file, line, and reason; exit non-zero; do **not** fall back to defaults |
+| No `.paddock.toml` | exit 0, silently, no state written |
+| Malformed `.paddock.toml` | notify with file, line, and reason; exit non-zero; do **not** fall back to defaults |
 | Range exhausted | notify with the range and the count of live blocks; exit non-zero |
 | Recorded block stolen while closed | reallocate, log the change, run `reopen` |
 | Worktree removed outside Herdr | `prune()` reclaims on next claim |
@@ -1201,9 +1245,9 @@ that `herdr plugin install` will overwrite.
 | `slot` out of range for the file | notify, exit 0 |
 | Agent still busy at `send_timeout_ms` | report; **do not** send |
 | `agent start` times out | report; leave the pane and its shell in place |
-| Restored pane holds pre-reallocation env | unavoidable (§2.7); `pastr.status` shows the live block so the difference is visible |
-| `.pastr.local.toml` tracked in git | warn; proceed |
-| `.pastr/env.sh` directory not securable | do not write it; report |
+| Restored pane holds pre-reallocation env | unavoidable (§2.7); `paddock.status` shows the live block so the difference is visible |
+| `.paddock.local.toml` tracked in git | warn; proceed |
+| `.paddock/env.sh` directory not securable | do not write it; report |
 | Server has no GUI (remote Linux) | `[links] open = "auto"` prints instead of invoking an opener |
 | `xdg-open` / `open` fails | report it; never swallow |
 
@@ -1214,16 +1258,16 @@ that `herdr plugin install` will overwrite.
 The first consumer, currently on Conductor. Its `.conductor/settings.toml` maps
 across cleanly.
 
-| Conductor | pastr |
+| Conductor | paddock |
 |---|---|
 | `[scripts] setup` | `[hooks] setup` on `worktree.created` |
 | `reconcile`, wedged into the `dev` command because setup runs only at creation | `[hooks] reopen` on `worktree.opened` — **the hack disappears** |
 | `[scripts] archive` | `[hooks] teardown` on `worktree.removed` |
-| `[scripts.run.*]` with `icon` | `[scripts.*]` with `icon`, reached via `pastr.run` or a positional slot |
+| `[scripts.run.*]` with `icon` | `[scripts.*]` with `icon`, reached via `paddock.run` or a positional slot |
 | run-script buttons with auto-detected ports | `[links]`, declared not detected (§7.5) |
-| `$CONDUCTOR_PORT + N` | `PASTR_PORT_BASE + N`, identical offsets |
+| `$CONDUCTOR_PORT + N` | `PADDOCK_PORT_BASE + N`, identical offsets |
 | `CONDUCTOR_IS_LOCAL` guard | not needed; there is no cloud variant |
-| `CONDUCTOR_WORKSPACE_PATH` → `sha256[0..8]` identity | `PASTR_ID`, same derivation |
+| `CONDUCTOR_WORKSPACE_PATH` → `sha256[0..8]` identity | `PADDOCK_ID`, same derivation |
 
 Its port map carries over unchanged — `+0` dashboard, `+1` api, `+2..+7`
 Supabase (db, kong, studio, shadow, analytics, pooler), `+8` backoffice, `+9`
@@ -1235,23 +1279,23 @@ with a fallback (`next dev -p ${DASHBOARD_PORT:-3000}`, `PORT=${API_PORT:-4000}`
 prefix on the `dev` command exists only because Conductor injects
 `$CONDUCTOR_PORT` at runtime and never persists it.
 
-Under pastr the variables are injected directly (§2.7), so plain `pnpm dev`
+Under paddock the variables are injected directly (§2.7), so plain `pnpm dev`
 works with no wrapper and **the `dotenv-cli` loading of `.env` becomes
 unnecessary for ports** — worth checking whether `.env` is still carrying
 anything else before removing it. The `dev` prefix disappears either way.
 
 `scripts/conductor/supabase-workspace.sh` — 20 lines of port-and-identity policy
 over the Conductor-agnostic `scripts/supabase-stack.sh` — becomes
-`scripts/pastr/setup.sh` with only the *source* of the ports changed, from
-`$CONDUCTOR_PORT` to `$PASTR_PORT_BASE`. `supabase-stack.sh` itself is untouched;
+`scripts/paddock/setup.sh` with only the *source* of the ports changed, from
+`$CONDUCTOR_PORT` to `$PADDOCK_PORT_BASE`. `supabase-stack.sh` itself is untouched;
 it already takes `--ports`, `--id`, `--label`, `--state-dir`, `--root`.
 
 One migration decision to make deliberately: that script passes
-`--state-dir .conductor`. Renaming it to `.pastr` is tidier but re-homes every
+`--state-dir .conductor`. Renaming it to `.paddock` is tidier but re-homes every
 existing workspace's generated config and port signature. Either keep
 `.conductor` for continuity or plan the cutover; do not change it by accident.
 
-This migration is **not** part of pastr's repo. pastr ships generic; the
+This migration is **not** part of paddock's repo. paddock ships generic; the
 reporting-platform changes land there.
 
 ---
@@ -1271,7 +1315,7 @@ The plugin must be testable without a live Herdr server, because CI has none.
   refusal to prune on an unreadable one; stale-lock breaking; corrupt-ledger
   quarantine; torn-write recovery.
 - **Lock contention (integration, real subprocesses).** Spawn N copies of the
-  actual binary — `env!("CARGO_BIN_EXE_pastr")` — against one temp state dir and
+  actual binary — `env!("CARGO_BIN_EXE_paddock")` — against one temp state dir and
   assert every block is distinct and non-overlapping. Threads will not do: they
   share a pid, which defeats the liveness check the worktree lock depends on.
 - **Probe (unit, real sockets).** Note that §12's obvious test does not
@@ -1286,7 +1330,7 @@ The plugin must be testable without a live Herdr server, because CI has none.
      surfaces as a failed test rather than a silent regression.
 - **Config (unit).** Every validation rule in §4.8, each with its own message.
   Plus the merge semantics of §4.7 — tables merging key by key, scalars
-  replacing, arrays replacing whole — and that either file alone activates pastr.
+  replacing, arrays replacing whole — and that either file alone activates paddock.
 - **Env resolver (unit, pure).** The highest-value tests after the allocator, and
   the cheapest to write since the module takes config plus a block and returns a
   map. Cover: dependency ordering independent of file order; a cycle reported
@@ -1296,12 +1340,12 @@ The plugin must be testable without a live Herdr server, because CI has none.
 - **Prompt handling (unit).** That an inline `prompt` interpolates and a
   `prompt_file` does not — specifically that a file containing `$ARGUMENTS`
   survives byte for byte, since that is the case the asymmetry exists to protect.
-- **Hook dispatch (integration, no server).** Run `pastr hook` with a synthetic
+- **Hook dispatch (integration, no server).** Run `paddock hook` with a synthetic
   `HERDR_PLUGIN_EVENT_JSON` against a temp worktree and a temp state dir; assert
   the environment handed to the hook matches §6 exactly.
-- **No-op guarantee.** A worktree with no `.pastr.toml` produces zero output,
+- **No-op guarantee.** A worktree with no `.paddock.toml` produces zero output,
   zero files, and exit 0. Assert on all three.
-- **End-to-end (manual, documented).** `herdr --session pastr-test` gives an
+- **End-to-end (manual, documented).** `herdr --session paddock-test` gives an
   isolated server; `herdr plugin link .` the working copy. Never experiment
   against the user's main session.
 
@@ -1317,12 +1361,36 @@ Recorded so they are not silently re-litigated:
   submitted, which makes it an unreliable signal rather than a useful one.
 - **Built-in workflow prompts** — merge, commit-and-push, create-PR. Prompts
   encode a team's conventions, would have to work across 21 harnesses, and rot
-  inside a released binary while making pastr answerable for prompt quality. The
+  inside a released binary while making paddock answerable for prompt quality. The
   README ships a cookbook to copy instead.
 - **Reserving a block without a worktree** (a bare `pnpm dev` at the primary
-  checkout). Probably a `pastr claim` CLI later.
+  checkout). Probably a `paddock claim` CLI later.
 - **A user-global config layer** in `HERDR_PLUGIN_CONFIG_DIR`. §4.7 already fixes
-  where it slots in; `.pastr.local.toml` covers every motivating case for now.
+  where it slots in; `.paddock.local.toml` covers every motivating case for now.
+- **Actually holding a forward open**, rather than §7.7's emitted command.
+  `go-min/herdr-fwd` shows exactly what this costs: a **local wrapper binary the
+  user runs instead of `herdr --remote`**, owning an SSH ControlMaster and a
+  token-authenticated loopback HTTP companion, reachable from the server over a
+  reverse tunnel, so the server-side plugin can POST "forward these ports" and
+  have the client execute `ssh -O forward`.
+
+  paddock would need the same client-side component but a much smaller one.
+  herdr-fwd spends most of its complexity on **discovery** — `lsof`/`ss`
+  polling, a 15-second reconciliation loop, heartbeats to expire stale
+  listeners, associating listeners with foreground pane processes. paddock needs
+  none of it: the port set is *declared*, and changes only on events paddock
+  already handles.
+
+  Two of herdr-fwd's stated limitations are where paddock is strongest.
+  Discovery "supports only loopback binds (`127.0.0.1`, `localhost`, and
+  `::1`)" and "Docker/Kubernetes discovery is out of scope" — but §5.4 exists
+  precisely because the first consumer's ports are Docker forwards on
+  `0.0.0.0`, so herdr-fwd would miss most of what paddock allocates. And it
+  "cannot infer whether the listener serves HTTP or HTTPS", which `[links]`
+  declares outright. Declared beats discovered here, exactly as it did for §7.5.
+
+  Gate this on someone actually running a remote server. Until then §7.7's
+  emitted command is the whole feature.
 - **Cross-machine ledger.** Out of scope; each server owns its own port space.
 - **UDP ports.** Nothing in the first consumer needs one.
 - **IPv6 probing.** §5.4 binds `0.0.0.0` only. A service listening *solely* on
@@ -1345,21 +1413,21 @@ Each step ends somewhere useful.
    logs and exits. Proves the plumbing end to end. The two platform unknowns that
    used to sit here are settled: see §2.3 for path resolution and §15 for build
    behavior on link.
-2. **Config** — parse `.pastr.toml`, merge `.pastr.local.toml` (§4.7), validate
+2. **Config** — parse `.paddock.toml`, merge `.paddock.local.toml` (§4.7), validate
    (§4.8); the §3.1 no-op rule and its action exception.
 3. **Env resolver** — §4.3 interpolation: dependency ordering, cycles, undefined
    references. Pure and fully unit-tested before anything spawns a process.
 4. **Allocator** — ledger, lock, probe, claim, prune. The `0.0.0.0` probe tests
    land here. Largest and most valuable step.
 5. **Hooks** — created / opened / removed, the §6 ABI, timeouts, logs,
-   `.pastr/env.sh`.
+   `.paddock/env.sh`.
 6. **Reporting** — notifications, workspace and pane metadata, `[links]`, the
    §7.5 banner, and §7.6's opener with its `"auto"` GUI detection.
-7. **Scripts** — the pane entrypoint, the `pastr.run` picker, positional slots,
-   `pastr.shell`.
+7. **Scripts** — the pane entrypoint, the `paddock.run` picker, positional slots,
+   `paddock.shell`.
 8. **Agent prompts** — the §7.3 three-call sequence, `send` semantics,
    `prompt_file`.
-9. **`pastr.status`, `pastr.logs`, `pastr.open`.**
+9. **`paddock.status`, `paddock.logs`, `paddock.open`, `paddock.forward`.**
 10. **README reconciliation** — the README is already written and is the
     user-facing contract; check what shipped against it and correct whichever is
     wrong.
@@ -1383,7 +1451,7 @@ only compile one.
 src/            main.rs, config.rs, env.rs, event.rs, launcher.rs, report.rs, herdr.rs
 src/alloc/      lock.rs, ledger.rs, probe.rs, claim.rs
 scripts/build.sh
-bin/pastr       produced by build.sh; gitignored
+bin/paddock       produced by build.sh; gitignored
 tests/          integration tests, incl. the real-subprocess contention test
 .github/workflows/release.yml
 ```
@@ -1403,7 +1471,7 @@ tests/          integration tests, incl. the real-subprocess contention test
    immediately after a release fails spuriously without it. This one cost reviewr
    a bug report; take it for free.
 5. On any failure, fall back to `cargo build --release --locked` and copy the
-   result to `bin/pastr`.
+   result to `bin/paddock`.
 6. If neither path succeeds, fail loudly with an actionable message naming both
    what it tried to download and what toolchain it looked for. Never
    half-install.
@@ -1418,13 +1486,13 @@ mismatches across whatever distributions a server happens to run, which §8's
 remote scenario makes a real concern rather than a hypothetical one.
 
 Note that §2.5's "never write to `HERDR_PLUGIN_ROOT`" is a **runtime** rule.
-`[[build]]` writing `bin/pastr` into the checkout is exactly what that step
+`[[build]]` writing `bin/paddock` into the checkout is exactly what that step
 exists for — it is where `npm ci` would have put `node_modules`. The rule that
 still binds: no logs, no ledger, no runtime state there, ever.
 
 **`herdr plugin link` does not run `[[build]]`** — verified; only
 `herdr plugin install` does. The development loop is therefore
-`cargo build --release`, place the binary at `bin/pastr`, then
+`cargo build --release`, place the binary at `bin/paddock`, then
 `herdr plugin link .`. Forgetting the build yields a plugin whose commands fail
 to exec rather than anything self-explanatory, so a `make dev` doing both is
 worth having from day one.

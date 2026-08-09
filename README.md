@@ -1,4 +1,4 @@
-# pastr
+# paddock
 
 Per-worktree ports, lifecycle hooks, and run scripts for [Herdr](https://github.com/qdentity/herdr).
 
@@ -15,12 +15,12 @@ allocator and no per-repo run scripts. Run two worktrees of the same repo and
 they race for `:3000`, their Docker stacks collide on the same volumes, and
 nothing runs when a worktree is created.
 
-pastr fills that gap and nothing more:
+paddock fills that gap and nothing more:
 
 - **Ports** — each worktree gets a contiguous, exclusive block, allocated on the
   machine where the services actually bind.
 - **Environment** — those ports, plus whatever else you declare, are injected
-  into everything pastr launches. No `.env` file required.
+  into everything paddock launches. No `.env` file required.
 - **Lifecycle** — `created` / `opened` / `removed` dispatch to scripts your repo
   owns, for the cases that need real work (Docker, Supabase, migrations).
 - **Scripts** — commands and agent prompts declared in your repo, opened in
@@ -29,25 +29,25 @@ pastr fills that gap and nothing more:
 - **Links** — where your services live, declared rather than guessed at, and
   announced when the port actually answers.
 
-All of it lives in one committed file, `.pastr.toml`.
+All of it lives in one committed file, `.paddock.toml`.
 
 ---
 
 ## Install
 
 ```
-herdr plugin install agutier6/pastr
+herdr plugin install agutier6/herdr-paddock
 ```
 
 Once per machine. Plugins are global to your user, so you never repeat this per
-repo. In repos with no `.pastr.toml`, pastr does nothing at all — no logs, no
+repo. In repos with no `.paddock.toml`, paddock does nothing at all — no logs, no
 notifications, no state.
 
 ---
 
 ## Quickstart
 
-Add `.pastr.toml` to your repo root and commit it:
+Add `.paddock.toml` to your repo root and commit it:
 
 ```toml
 version = 1
@@ -69,7 +69,7 @@ herdr worktree create art-902
 ```
 
 The worktree gets ports `3100`–`3101`. Create another and it gets `3102`–`3103`.
-Run `pnpm dev` through pastr and `WEB_PORT`, `API_PORT`, and `WEB_URL` are
+Run `pnpm dev` through paddock and `WEB_PORT`, `API_PORT`, and `WEB_URL` are
 already in its environment.
 
 Your app needs to read those variables, which most already do:
@@ -85,35 +85,35 @@ The `:-3000` fallback means the same command still works outside Herdr.
 ## How the environment reaches your commands
 
 Herdr sets environment per launched process; there is no workspace-wide env that
-new panes inherit. So pastr reaches your commands three ways, in descending
+new panes inherit. So paddock reaches your commands three ways, in descending
 order of how automatic they are.
 
-**1. Anything pastr launches — automatic, nothing to configure.**
-Every `[scripts.*]` command, the `pastr.run` picker, and every lifecycle hook is
-spawned by pastr with the full environment already set. This covers most of what
+**1. Anything paddock launches — automatic, nothing to configure.**
+Every `[scripts.*]` command, the `paddock.run` picker, and every lifecycle hook is
+spawned by paddock with the full environment already set. This covers most of what
 you do.
 
-**2. `pastr.shell` — a terminal with the environment, on demand.**
+**2. `paddock.shell` — a terminal with the environment, on demand.**
 Opens a new pane with everything injected. Nothing to install, nothing to
 gitignore.
 
 **3. The shell shim — every terminal, always.**
-pastr writes `<worktree>/.pastr/env.sh` on every setup and reopen. Add one line
+paddock writes `<worktree>/.paddock/env.sh` on every setup and reopen. Add one line
 to your `~/.zshrc` or `~/.bashrc`, once, ever:
 
 ```sh
-[ -n "$HERDR_ENV" ] && [ -r .pastr/env.sh ] && . .pastr/env.sh
+[ -n "$HERDR_ENV" ] && [ -r .paddock/env.sh ] && . .paddock/env.sh
 ```
 
 Herdr opens worktree panes with `cwd` at the worktree root, so from then on any
-terminal you open in a pastr worktree has the ports. Add `.pastr/` to your
+terminal you open in a paddock worktree has the ports. Add `.paddock/` to your
 `.gitignore`.
 
 The shim is optional. Without it, routes 1 and 2 still work.
 
 ---
 
-## `.pastr.toml`
+## `.paddock.toml`
 
 ### `[ports]`
 
@@ -157,10 +157,10 @@ Static, non-sensitive values, committed with the repo:
 NODE_ENV             = "development"
 WEB_URL              = "http://localhost:$WEB_PORT"
 API_URL              = "http://localhost:$API_PORT"
-COMPOSE_PROJECT_NAME = "$PASTR_ID"
+COMPOSE_PROJECT_NAME = "$PADDOCK_ID"
 ```
 
-Values may interpolate **port names**, the `PASTR_*` variables below, and **other
+Values may interpolate **port names**, the `PADDOCK_*` variables below, and **other
 `[env]` keys**. Use `$VAR` or `${VAR}`; write `$$` for a literal dollar sign.
 
 - Resolution follows dependencies, not file order — declare in any order.
@@ -168,16 +168,16 @@ Values may interpolate **port names**, the `PASTR_*` variables below, and **othe
 - An **undefined reference is an error**, never an empty string. `WEB_URL` will
   not silently become `http://localhost:`.
 - The ambient environment is deliberately *not* in scope. A committed
-  `.pastr.toml` resolves identically on every machine, or fails loudly.
+  `.paddock.toml` resolves identically on every machine, or fails loudly.
 
-`COMPOSE_PROJECT_NAME = "$PASTR_ID"` is worth knowing: `PASTR_ID` is stable per
+`COMPOSE_PROJECT_NAME = "$PADDOCK_ID"` is worth knowing: `PADDOCK_ID` is stable per
 worktree and never changes when ports are reallocated, so it namespaces Docker
 volumes and container names correctly with no script.
 
 ### `[scripts]`
 
 Scripts are entirely yours — names, labels, icons, commands, and where each one
-opens. pastr ships no vocabulary of its own and knows nothing about what `dev`
+opens. paddock ships no vocabulary of its own and knows nothing about what `dev`
 or `test` mean.
 
 ```toml
@@ -200,11 +200,11 @@ A bare string is shorthand for `{ command = "..." }`. Everything sits under one
 | `placement` | `"split"` — use `"tab"` for long-running things like a dev server |
 | `slot` | its position in the file |
 
-pastr never closes a pane whose process is still running.
+paddock never closes a pane whose process is still running.
 
 #### Agent prompts
 
-A script may carry a `prompt` instead of a `command`. pastr opens a pane with
+A script may carry a `prompt` instead of a `command`. paddock opens a pane with
 your environment, starts the agent in it, waits for it to become ready, and
 submits the prompt:
 
@@ -275,7 +275,7 @@ interpolation — the agent process already has them in its environment. Write
 "the dashboard is on the port in `$WEB_PORT`" and let the agent read its own
 env.
 
-**Waiting for the agent to be free.** By default pastr holds a prompt until the
+**Waiting for the agent to be free.** By default paddock holds a prompt until the
 target agent has settled, then submits. Set `send = "now"` to submit regardless:
 
 ```toml
@@ -295,25 +295,25 @@ prompt-wait explicitly does not track turn boundaries. `"now"` is there for when
 interrupting *is* the point, as in that `nudge` example.
 
 This only bites for `target = "focused"`. A `"new"` agent is idle by
-construction, since pastr has just waited for it to become interactive before it
+construction, since paddock has just waited for it to become interactive before it
 can prompt it at all.
 
-If the agent is still busy after `send_timeout_ms`, pastr reports it and does
+If the agent is still busy after `send_timeout_ms`, paddock reports it and does
 **not** send. Silently interleaving after a long wait would be the worst of both
 behaviors.
 
-**What pastr won't wait for.** There is no option to block until the agent
-*finishes* responding. pastr launches and steps out of the way: nothing
+**What paddock won't wait for.** There is no option to block until the agent
+*finishes* responding. paddock launches and steps out of the way: nothing
 downstream would consume the result, and Herdr's own prompt-wait can match the
 completion of a turn that was already running when you submitted, which makes it
 an unreliable signal. If a prompt needs to gate further work, have the agent do
 that work itself.
 
-Put `[agent]` in `.pastr.local.toml` to pick your own harness, model, and send
+Put `[agent]` in `.paddock.local.toml` to pick your own harness, model, and send
 policy without touching the committed file — these are personal preferences, not
 properties of the repo.
 
-Because the agent inherits pastr's environment, it gets this worktree's ports.
+Because the agent inherits paddock's environment, it gets this worktree's ports.
 An agent that runs `pnpm dev` will bind the right one rather than colliding with
 your other worktree.
 
@@ -321,9 +321,9 @@ Two things follow from how Herdr starts agents. The pane keeps a shell running
 underneath, so it survives the agent exiting. And startup waits for the agent to
 become interactive, which takes a few seconds.
 
-**Reaching them.** `pastr.run` opens a picker listing every script with its icon
+**Reaching them.** `paddock.run` opens a picker listing every script with its icon
 and label — one keybinding, any number of scripts, no naming rules. For the ones
-you run constantly, `pastr.1` through `pastr.9` map to scripts in declaration
+you run constantly, `paddock.1` through `paddock.9` map to scripts in declaration
 order, or to whatever you pin explicitly with `slot`.
 
 Herdr fixes plugin actions at install time and cannot register one per script,
@@ -343,13 +343,13 @@ studio    = "http://localhost:$STUDIO_PORT"
 ```
 
 A bare string is shorthand for `{ url = "..." }`, and the key becomes the label.
-URLs interpolate exactly like `[env]` values, so `$WEB_PORT`, `$PASTR_*`, and any
+URLs interpolate exactly like `[env]` values, so `$WEB_PORT`, `$PADDOCK_*`, and any
 `[env]` key you've already defined all work.
 
 Mark one link `primary = true` and it appears as a sidebar badge on the
 workspace, visible without focusing anything.
 
-**Links appear when the port is actually listening.** pastr already probes ports
+**Links appear when the port is actually listening.** paddock already probes ports
 to allocate them; announcing a link is the same probe run in reverse. So the
 banner in your pane appears the moment the service accepts a connection — not at
 launch, when a cold Next.js start would still be twenty seconds from serving
@@ -362,14 +362,14 @@ You'll see them in four places:
 | The script's pane | a banner listing every link, printed once its port responds |
 | The pane's tab | `dev · :3110` |
 | The workspace sidebar | the `primary` link's port |
-| `pastr.open` | a picker of all links, which opens the one you choose |
+| `paddock.open` | a picker of all links, which opens the one you choose |
 
 The banner prints **full URLs** as plain text. Herdr doesn't render terminal
 hyperlink escapes, but most terminals spot a bare `http://localhost:3110` on
 screen and make it clickable themselves — which is why the banner spells the URL
 out rather than abbreviating it to a port.
 
-**Opening a link.** `pastr.open` lists your links and opens the one you choose.
+**Opening a link.** `paddock.open` lists your links and opens the one you choose.
 Since a Herdr server may be running on a machine with no GUI at all, what
 "opens" means is configurable:
 
@@ -386,12 +386,12 @@ open = "auto"        # the default
 | `"off"` | still list links; selecting one does nothing |
 
 `"auto"` gets the common cases right without configuration. If you do need to
-override it, `.pastr.local.toml` is the place — whether your server has a screen
+override it, `.paddock.local.toml` is the place — whether your server has a screen
 is a fact about the machine, not about the repo.
 
 Link urls must be `http://` or `https://`, and may not contain control or
-bidirectional-override characters. `.pastr.toml` is a committed file that travels
-with a repo you might have cloned from anywhere, so pastr will not hand an
+bidirectional-override characters. `.paddock.toml` is a committed file that travels
+with a repo you might have cloned from anywhere, so paddock will not hand an
 arbitrary string to your operating system's URL handler.
 
 ### `[hooks]`
@@ -401,9 +401,9 @@ database, running migrations.
 
 ```toml
 [hooks]
-setup      = "scripts/pastr/setup.sh"     # on worktree.created
-reopen     = "scripts/pastr/setup.sh"     # on worktree.opened; defaults to setup
-teardown   = "scripts/pastr/teardown.sh"  # on worktree.removed
+setup      = "scripts/paddock/setup.sh"     # on worktree.created
+reopen     = "scripts/paddock/setup.sh"     # on worktree.opened; defaults to setup
+teardown   = "scripts/paddock/teardown.sh"  # on worktree.removed
 timeout_ms = 900000                        # default 15 min
 ```
 
@@ -416,10 +416,10 @@ has changed.
 
 ---
 
-## `.pastr.local.toml`
+## `.paddock.local.toml`
 
-An untracked file beside `.pastr.toml`, merged over it. Add it to `.gitignore` —
-pastr warns if it finds the file tracked in git.
+An untracked file beside `.paddock.toml`, merged over it. Add it to `.gitignore` —
+paddock warns if it finds the file tracked in git.
 
 ```toml
 [ports]
@@ -434,14 +434,14 @@ Merge rules: tables merge key by key, scalars replace, arrays replace whole.
 This gives `[env]` a clean split — the committed file holds shared,
 non-sensitive values; the local file holds anything machine-specific or secret.
 
-**Either file activates pastr.** A repo with only `.pastr.local.toml` works
-fine, which lets you adopt pastr without committing anything.
+**Either file activates paddock.** A repo with only `.paddock.local.toml` works
+fine, which lets you adopt paddock without committing anything.
 
 ---
 
 ## Cookbook: agent workflows
 
-pastr ships no prompts of its own. Prompts encode your team's conventions — PR
+paddock ships no prompts of its own. Prompts encode your team's conventions — PR
 templates, ticket linking, commit style — and a prompt baked into a released
 binary is one that can't follow yours. These are starting points to copy and
 make your own.
@@ -491,18 +491,19 @@ merge = { prompt_file = ".claude/commands/merge.md", icon = "🔀" }
 
 | Action | What it does |
 |---|---|
-| `pastr.run` | picker — every script, with its icon and label |
-| `pastr.1` … `pastr.9` | run the script in that position |
-| `pastr.open` | picker — every link, opens your choice |
-| `pastr.shell` | a terminal with the environment injected |
-| `pastr.status` | port block, ledger entry, and a live probe of what is listening |
-| `pastr.logs` | tail this worktree's most recent hook log |
-| `pastr.setup` `pastr.teardown` | re-run lifecycle hooks by hand |
+| `paddock.run` | picker — every script, with its icon and label |
+| `paddock.1` … `paddock.9` | run the script in that position |
+| `paddock.open` | picker — every link, opens your choice |
+| `paddock.forward` | the `ssh -L` command to reach this worktree's ports from your laptop |
+| `paddock.shell` | a terminal with the environment injected |
+| `paddock.status` | port block, ledger entry, and a live probe of what is listening |
+| `paddock.logs` | tail this worktree's most recent hook log |
+| `paddock.setup` `paddock.teardown` | re-run lifecycle hooks by hand |
 
 From a shell:
 
 ```
-herdr plugin action invoke pastr.run --plugin ai.artu.pastr
+herdr plugin action invoke paddock.run --plugin ai.artu.paddock
 ```
 
 Keybindings are yours to set, in your Herdr config. The picker is the only one
@@ -512,12 +513,12 @@ you really need:
 [[keys.command]]
 key = "prefix+alt+r"
 type = "plugin_action"
-command = "pastr.run"
+command = "paddock.run"
 
 [[keys.command]]
 key = "prefix+alt+1"
 type = "plugin_action"
-command = "pastr.1"
+command = "paddock.1"
 ```
 
 Because the bindings are positional, one set works across every repo — `alt+1`
@@ -531,19 +532,19 @@ Beyond your own `[ports.names]` and `[env]` entries:
 
 | Variable | Notes |
 |---|---|
-| `PASTR_EVENT` | `created` \| `opened` \| `removed` |
-| `PASTR_WORKTREE` | this worktree's real path — also `cwd` |
-| `PASTR_PRIMARY` | the primary checkout's real path |
-| `PASTR_BRANCH` | may be **empty** — detached HEAD has no branch |
-| `PASTR_REPO_KEY` | Herdr's repo key |
-| `PASTR_ID` | stable identity — survives port reallocation and branch renames |
-| `PASTR_WORKSPACE_ID` | may be empty on `removed` |
-| `PASTR_PORT_BASE` | first port of the block |
-| `PASTR_PORT_COUNT` | block size |
-| `PASTR_PORTS` | the full block, comma-separated |
-| `PASTR_FORCED` | `1` on a forced removal |
+| `PADDOCK_EVENT` | `created` \| `opened` \| `removed` |
+| `PADDOCK_WORKTREE` | this worktree's real path — also `cwd` |
+| `PADDOCK_PRIMARY` | the primary checkout's real path |
+| `PADDOCK_BRANCH` | may be **empty** — detached HEAD has no branch |
+| `PADDOCK_REPO_KEY` | Herdr's repo key |
+| `PADDOCK_ID` | stable identity — survives port reallocation and branch renames |
+| `PADDOCK_WORKSPACE_ID` | may be empty on `removed` |
+| `PADDOCK_PORT_BASE` | first port of the block |
+| `PADDOCK_PORT_COUNT` | block size |
+| `PADDOCK_PORTS` | the full block, comma-separated |
+| `PADDOCK_FORCED` | `1` on a forced removal |
 
-**Namespace durable resources by `PASTR_ID`, never by a port.** Ports can be
+**Namespace durable resources by `PADDOCK_ID`, never by a port.** Ports can be
 reallocated; the identity never changes. Deriving a Docker volume name from a
 port means losing that volume the first time the block moves.
 
@@ -551,18 +552,18 @@ port means losing that volume the first time the block moves.
 
 ## When things look wrong
 
-`pastr.status` is the first stop. It reports the plugin version, which config
+`paddock.status` is the first stop. It reports the plugin version, which config
 files it found and where it looked, the allocated block, the ledger entry, and a
 live probe of what is actually listening on each port.
 
 A few behaviors worth knowing before they surprise you:
 
-**Nothing happened when I created a worktree.** pastr is silent by design in
-repos with no config. Run `pastr.status` — unlike event hooks, explicitly
+**Nothing happened when I created a worktree.** paddock is silent by design in
+repos with no config. Run `paddock.status` — unlike event hooks, explicitly
 invoked actions always answer, and it will tell you where it looked.
 
 **My ports changed.** Something outside Herdr took a port while the worktree was
-closed. pastr reallocates rather than handing you a block that will fail, and
+closed. paddock reallocates rather than handing you a block that will fail, and
 re-runs `reopen`. This is the intended behavior, not a fault.
 
 **A restored pane has old ports.** Herdr persists each pane's environment for
@@ -571,7 +572,7 @@ restored long-running pane still holds the values it launched with. Restart that
 pane.
 
 **My prompt never arrived.** The target agent was still working when
-`send_timeout_ms` ran out, so pastr reported it rather than interrupting a turn
+`send_timeout_ms` ran out, so paddock reported it rather than interrupting a turn
 in progress. Either wait and run it again, or set `send = "now"` on that entry
 if interrupting is what you actually want.
 
@@ -582,7 +583,7 @@ environment — it's already there.
 
 **A link never appeared.** The banner waits for the port to accept a connection,
 so a missing link means the service never came up — check the pane's output.
-`pastr.open` lists every configured link regardless of whether it's live.
+`paddock.open` lists every configured link regardless of whether it's live.
 
 **The primary checkout has no ports.** Worktree events only fire for worktrees.
 In your main checkout, commands fall back to their own defaults — the `:-3000`
@@ -600,19 +601,37 @@ Under `herdr --remote`, hooks run on the machine hosting the server — which is
 correct: ports are allocated where the services actually bind, and the ledger
 sits beside them.
 
-Reaching those ports from your laptop is a separate problem, and not one pastr
-tries to solve. You'll want some form of SSH port forwarding.
+Reaching those ports from your laptop is a separate problem. paddock can't open
+the tunnel for you — plugin commands run on the server, and an `ssh -L` forward
+has to be started from your end — but it does know exactly which ports this
+worktree holds, which is the annoying part to assemble by hand.
+
+`paddock.forward` prints the command:
+
+```
+ssh -N -L 3110:localhost:3110 -L 3111:localhost:3111 you@server
+```
+
+Tell it where to point, in `.paddock.local.toml` since the target is a fact
+about your machine:
+
+```toml
+[remote]
+host = "you@server"
+```
+
+Without it you still get the command, with a placeholder where the target goes.
 
 ---
 
-## What pastr does not do
+## What paddock does not do
 
 It does not know what a dev server, a database, or a `.env` file is. It computes
 ports, resolves your declared environment, and hands both to commands your repo
 owns. Every project-specific decision lives in your repo.
 
 It does not create worktrees — `herdr worktree create` already does that, and
-pastr reacts to it. It does not supervise processes; a pane's command is the
+paddock reacts to it. It does not supervise processes; a pane's command is the
 pane's business.
 
 It ships no prompts, no port conventions, and no opinion about what `dev` means.
