@@ -378,6 +378,9 @@ Since a Herdr server may be running on a machine with no GUI at all, what
 open = "auto"        # the default
 ```
 
+(Which means `open` is reserved — you can't have a link named `open`, since it
+would sit in the same table as the setting.)
+
 | | |
 |---|---|
 | `"auto"` | `open` on macOS; `xdg-open` on Linux if a display is present; otherwise print the URL |

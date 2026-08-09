@@ -29,7 +29,7 @@ already in place.**
    announced once the port actually answers.
 
 All of it is declared in one repo-owned file, `.paddock.toml`, optionally overlaid
-by an untracked `.paddock.local.toml` (§4.7).
+by an untracked `.paddock.local.toml` (§4.8).
 
 ### Non-goals
 
@@ -388,7 +388,7 @@ Six modules, each independently testable, none aware of any specific project.
 ```
 
 - **config** — finds `.paddock.toml` and `.paddock.local.toml` at the worktree root,
-  parses, merges (§4.7), validates, applies defaults. **Neither file present ⇒
+  parses, merges (§4.8), validates, applies defaults. **Neither file present ⇒
   exit 0 silently** on an event; §3.1 for the action exception.
 - **allocator** — owns the ledger, and is the only module that touches a lock.
   Generic over an injected port probe, against a real filesystem (§12).
@@ -460,7 +460,7 @@ and `libc` supplies only the process-group kill that `std` cannot express.
 ## 4. `.paddock.toml`
 
 Repo-owned, committed, at the repo root. An untracked `.paddock.local.toml` beside
-it overlays personal and machine-specific values (§4.7).
+it overlays personal and machine-specific values (§4.8).
 
 ```toml
 version = 1
@@ -557,6 +557,21 @@ studio    = "http://localhost:$STUDIO_PORT"
 A bare string is shorthand for `{ url = "..." }`, and the key becomes the label.
 At most one link may be `primary`. Rendering is §7.5.
 
+`open` controls what `paddock.open` does with the link you choose — `"auto"`
+(default), `"system"`, `"print"`, or `"off"`, each defined in §7.6:
+
+```toml
+[links]
+open = "auto"
+dashboard = { url = "http://localhost:$WEB_PORT", primary = true }
+```
+
+**`open` is a reserved link name.** It sits in the same TOML table as the links
+themselves, so a link called `open` would collide with the setting. §4.9 rejects
+it with a message saying so rather than letting the two silently merge. The same
+will be true of any future `[links]` option, which is the cost of keeping the
+section flat — worth it while there is one option, worth revisiting at three.
+
 ### 4.5 `[scripts]` and `[agent]`
 
 ```toml
@@ -610,7 +625,21 @@ teardown   = "scripts/paddock/teardown.sh"  # worktree.removed
 timeout_ms = 900000                        # optional, default 15 min
 ```
 
-### 4.7 `.paddock.local.toml`
+### 4.7 `[remote]`
+
+Needed only under `herdr --remote`, and only by §7.7's `paddock.forward`.
+
+```toml
+[remote]
+host = "you@server"          # ssh target for the emitted forwarding command
+```
+
+`.paddock.local.toml` is the natural home, since the target is a property of the
+machine rather than the repo. It is legal in the committed file too, which is
+exactly why §4.9 treats it as untrusted input: the value is interpolated into a
+command line a human is invited to paste.
+
+### 4.8 `.paddock.local.toml`
 
 Untracked, beside `.paddock.toml`, merged over it.
 
@@ -631,7 +660,7 @@ A future user-global layer in `HERDR_PLUGIN_CONFIG_DIR` slots *underneath* both
 without a breaking change. Order: defaults < user-global < `.paddock.toml` <
 `.paddock.local.toml`.
 
-### 4.8 Validation rules
+### 4.9 Validation rules
 
 Each with its own message, each with its own test (§12).
 
@@ -648,9 +677,16 @@ Each with its own message, each with its own test (§12).
 - `agent`, where given, is one of §2.8's 21 kinds.
 - `send` is `"when-idle"` or `"now"`; `target` is `"new"` or `"focused"`.
 - At most one link is `primary`.
+- No link is named `open` — it collides with the `[links] open` setting in the
+  same table (§4.4). Say so in the message; a bare "duplicate key" would send
+  someone hunting.
+- `[links] open` is one of `"auto"`, `"system"`, `"print"`, `"off"`.
 - Every `[links]` url passes §7.6's guard: `http`/`https` only, nothing after the
   scheme empty, no control or bidirectional-override characters. Checked again at
   open time, since §4.3 can compose a url from parts.
+- `[remote] host`, where given, contains no whitespace, shell metacharacter, or
+  control character (§7.7). It reaches a command line a human is invited to
+  paste, and `[remote]` may appear in the committed file.
 - Interpolation resolves: no cycles, no undefined references (§4.3).
 - Hook paths resolve relative to the worktree root and must be executable; a
   declared-but-missing hook is an error, not a silent skip.
@@ -1240,7 +1276,7 @@ that `herdr plugin install` will overwrite.
 | `already_open: true` on `opened` | skip the hook |
 | Interpolation cycle | hard error naming the cycle; never partial resolution |
 | Undefined interpolation reference | hard error; **never** an empty string |
-| Script has both `command` and `prompt` | validation error (§4.8) |
+| Script has both `command` and `prompt` | validation error (§4.9) |
 | `prompt_file` missing or unreadable | validation error, same as a missing hook |
 | `slot` out of range for the file | notify, exit 0 |
 | Agent still busy at `send_timeout_ms` | report; **do not** send |
@@ -1328,8 +1364,8 @@ The plugin must be testable without a live Herdr server, because CI has none.
      pins the address choice.
   3. Assert the §5.4 matrix itself, so a future OS change in these semantics
      surfaces as a failed test rather than a silent regression.
-- **Config (unit).** Every validation rule in §4.8, each with its own message.
-  Plus the merge semantics of §4.7 — tables merging key by key, scalars
+- **Config (unit).** Every validation rule in §4.9, each with its own message.
+  Plus the merge semantics of §4.8 — tables merging key by key, scalars
   replacing, arrays replacing whole — and that either file alone activates paddock.
 - **Env resolver (unit, pure).** The highest-value tests after the allocator, and
   the cheapest to write since the module takes config plus a block and returns a
@@ -1365,7 +1401,7 @@ Recorded so they are not silently re-litigated:
   README ships a cookbook to copy instead.
 - **Reserving a block without a worktree** (a bare `pnpm dev` at the primary
   checkout). Probably a `paddock claim` CLI later.
-- **A user-global config layer** in `HERDR_PLUGIN_CONFIG_DIR`. §4.7 already fixes
+- **A user-global config layer** in `HERDR_PLUGIN_CONFIG_DIR`. §4.8 already fixes
   where it slots in; `.paddock.local.toml` covers every motivating case for now.
 - **Actually holding a forward open**, rather than §7.7's emitted command.
   `go-min/herdr-fwd` shows exactly what this costs: a **local wrapper binary the
@@ -1413,8 +1449,8 @@ Each step ends somewhere useful.
    logs and exits. Proves the plumbing end to end. The two platform unknowns that
    used to sit here are settled: see §2.3 for path resolution and §15 for build
    behavior on link.
-2. **Config** — parse `.paddock.toml`, merge `.paddock.local.toml` (§4.7), validate
-   (§4.8); the §3.1 no-op rule and its action exception.
+2. **Config** — parse `.paddock.toml`, merge `.paddock.local.toml` (§4.8), validate
+   (§4.9); the §3.1 no-op rule and its action exception.
 3. **Env resolver** — §4.3 interpolation: dependency ordering, cycles, undefined
    references. Pure and fully unit-tested before anything spawns a process.
 4. **Allocator** — ledger, lock, probe, claim, prune. The `0.0.0.0` probe tests
