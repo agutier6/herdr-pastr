@@ -429,8 +429,9 @@ the machine, actions never do.
 **Rust** — one binary with subcommands, no interpreter, no runtime dependencies.
 
 Rationale: Herdr spawns a fresh process per event, and §3.1 means the
-overwhelming majority of those spawns are `stat(".paddock.toml") → ENOENT →
-exit 0` for repos that have nothing to do with paddock. A compiled binary makes
+overwhelming majority of those spawns are two `stat`s — `.paddock.toml` and
+`.paddock.local.toml`, both `ENOENT` — followed by `exit 0`, for repos that have
+nothing to do with paddock. A compiled binary makes
 that no-op cost ~1–3 ms rather than the ~40 ms an interpreter start costs.
 
 Two further arguments decided it over TypeScript:
@@ -601,14 +602,14 @@ documenting around when it can be designed out.
 | `label` | both | the entry's name |
 | `icon` | both | none |
 | `placement` | both | `"split"` |
-| `slot` | both | its position in the file |
+| `slot` | both | the lowest slot no explicit `slot` claimed (§4.9) |
 | `agent` | agent entries | `[agent] kind` |
 | `args` | agent entries | `[agent] args` |
 | `target` | agent entries | `"new"` |
 | `send` | agent entries | `[agent] send`, itself `"when-idle"` |
 | `send_timeout_ms` | agent entries | `300000` |
 
-`slot` defaulting to file position means the parse must **preserve document
+Implicit slots follow file position, so the parse must **preserve document
 order** — `toml` with its `preserve_order` feature, hence `indexmap` alongside
 the §3.2 dependency list.
 
@@ -673,7 +674,14 @@ Each with its own message, each with its own test (§12).
   reports "range exhausted" for what is really a permissions problem.
 - `range.end <= 65535`.
 - A script has **exactly one** of `command`, `prompt`, or `prompt_file`.
-- `slot`, where given, is 1–9 and unique across scripts.
+- `slot`, where given, is 1–9 and unique across scripts. **Slot assignment is
+  two-pass, and the uniqueness check spans implicit slots too**: explicit `slot`s
+  are assigned first, then entries without one take the lowest slot still unused,
+  in document order. A one-pass "default to file position" rule silently collides
+  — `dev` first with no `slot` implicitly owns 1, a later `deploy = { slot = 1 }`
+  passes a check that inspects only explicit values, and `paddock.1` then has two
+  candidates with no tiebreak. Entries past slot 9 get none and are reachable
+  only through the `paddock.run` picker.
 - `agent`, where given, is one of §2.8's 21 kinds.
 - `send` is `"when-idle"` or `"now"`; `target` is `"new"` or `"focused"`.
 - At most one link is `primary`.
@@ -770,7 +778,7 @@ timestamp, and a unique token in an `owner.json` inside.
 
 | | Ledger lock | Worktree lock |
 |---|---|---|
-| Path | `$STATE/ports.lock.d` | `$STATE/wt.<id>.lock.d` |
+| Path | `$STATE/ports.lock.d` | `$STATE/wt.<key>.lock.d` (below) |
 | Held across | the read-modify-write of `ports.json` | the entire hook |
 | Duration | milliseconds | up to `timeout_ms` (default 15 min) |
 | Considered stale | after 60 s | when the holder pid is dead; `timeout_ms` + margin as backstop |
@@ -783,15 +791,51 @@ instead, and falls back to a time bound only as a backstop.
 Lock ordering is invariant — **worktree lock first, ledger lock inside**, never
 the reverse.
 
-Three details that the bare `mkdir` sketch leaves open, each of which is a real
+**The worktree lock key is not `PADDOCK_ID`.** `<key>` is
+`sha256(lexically-normalized worktree path as Herdr reported it)[0..16]` —
+deliberately *not* §5.1's canonical identity. `PADDOCK_ID` needs
+`fs::canonicalize`, which §5.1 already records as failing on `worktree.removed`
+once the directory is gone; a lock keyed on it would either be underivable at
+teardown or derive a *different* key than `created` and `opened` used, leaving
+teardown running with no mutual exclusion at all. Reading the id out of the
+ledger first is worse still: it would take the ledger lock outside the worktree
+lock, inverting the ordering invariant above. A purely lexical transform of the
+path Herdr itself reports touches no filesystem, so it yields the same key on
+every event including `removed`. Identity resolution keeps the canonical form
+and §5.1's fallback; only the lock name is lexical.
+
+Four details that the bare `mkdir` sketch leaves open, each of which is a real
 bug if unhandled:
 
-- **Breaking a stale lock races.** Two processes both judge a lock stale, both
-  remove the directory, one creates its own, and the other's removal deletes the
-  *winner's* fresh lock. Break by **renaming** the stale directory to a unique
-  name instead: `rename` is atomic, so exactly one racer wins, and the loser's
-  rename fails with `ENOENT` and simply retries `create_dir`. The winner then
-  deletes what it renamed away. Log loudly either way.
+- **Breaking a stale lock races, and renaming alone does not fix it.** Two
+  processes both judge a lock stale, both remove the directory, one creates its
+  own, and the other's removal deletes the *winner's* fresh lock. Renaming
+  instead of removing narrows the window but does not close it: A renames the
+  stale directory away and immediately `create_dir`s its own lock, and B — which
+  decided to break before any of that — then renames *A's brand-new lock* away,
+  because the path exists again and `rename` succeeds rather than returning
+  `ENOENT`. Both processes now believe they hold the lock, and §5.5's
+  read-modify-write runs twice with the second `commit()` overwriting the first,
+  which is exactly the double-allocation §10 promises cannot happen.
+
+  So **breaking is serialized by a third lock**: `$STATE/<name>.break.d`,
+  acquired by plain `mkdir`, held only for the break itself, stale after 60 s.
+  Under it, re-`stat` the lock being broken and re-decide: if it is gone, or its
+  mtime moved, or its token changed, the lock was already broken and replaced by
+  someone else — abandon the break and go back to retrying `create_dir`. Only a
+  lock still stale under the break lock is renamed to a unique name and deleted.
+  Because at most one breaker exists at a time, B re-checks after A has finished
+  and sees a fresh, live lock rather than a stale one. Log loudly either way.
+
+  The break lock is held for milliseconds and is itself broken by plain removal
+  after 60 s, which stops the regress rather than continuing it — and the step
+  below makes a spurious double-break detectable rather than silent.
+- **Confirm ownership after acquiring, before doing any work.** Having created
+  the lock directory and written `owner.json`, read it back: if the token is not
+  yours, someone broke your lock and installed their own between the two steps,
+  so you do not hold it — retry from the top instead of proceeding. This is
+  cheap, and it is what turns the residual break race from a silent
+  double-allocation into a retry.
 - **A guard must not delete a lock it no longer owns.** If a hook overran and its
   lock was legitimately broken, its `Drop` would otherwise delete the *new*
   holder's lock. The guard reads the token back and removes only on a match,
@@ -845,6 +889,13 @@ the one most development happens on.
 The reverse case also holds: a listener on a *specific* address makes a
 subsequent `0.0.0.0` bind fail. That is what makes the wildcard probe strictly
 more conservative than a loopback one, and it is the property §12 tests.
+
+**This probe answers "is the port free to allocate?" and nothing else.** It must
+never be reused to ask "is the service up yet?" (§7.5): it holds `0.0.0.0:P`
+for the duration of each attempt, so polling with it would intermittently make
+the user's own dev server fail to bind the port paddock just handed it, and a
+successful bind-failure means only that *something* holds the port, not that
+anything accepts connections. Readiness is a `connect`, defined in §7.5.
 
 ### 5.5 Claim algorithm
 
@@ -966,9 +1017,24 @@ paddock does write `<worktree>/.paddock/env.sh` on `created` and `opened`, mode
 `0600`, but that file is solely for the §7.4 shell shim. It is not part of this
 ABI, nothing reads it back, and hooks must not depend on it. It is written even
 when no hook exists, because the repos most likely to want the shim are exactly
-those with no hooks at all. It can contain secrets drawn from
-`.paddock.local.toml`, hence the mode; paddock refuses to write it into a directory
-whose permissions it cannot set.
+those with no hooks at all.
+
+It can contain secrets drawn from `.paddock.local.toml`, and it is the one thing
+paddock puts inside the user's working tree, so three rules travel with it:
+
+- **The directory ignores itself.** Before writing `env.sh`, paddock creates
+  `<worktree>/.paddock/.gitignore` containing a single `*`. A resolved `[env]`
+  holding a database password must not be swept into a commit by `git add -A`,
+  and requiring every user to remember a `.gitignore` line would make that a
+  question of discipline. Self-ignoring costs one file and removes the failure
+  mode outright. §4.8's tracked-`.paddock.local.toml` warning covers the file the
+  user chose to create; this covers the one paddock creates unasked.
+- **Never write over a tracked file.** If `.paddock/env.sh` is tracked in git,
+  paddock does not write it and reports why. A tracked file at that path did not
+  come from paddock — it came from the repo — and §7.4's shim refuses to source
+  it for the same reason.
+- **Mode `0600`, and refuse rather than downgrade.** paddock will not write the
+  file into a directory whose permissions it cannot set.
 
 ---
 
@@ -1019,8 +1085,18 @@ One static `[[panes]]` entrypoint, parameterised by env:
 herdr plugin pane open --plugin ai.artu.paddock --entrypoint runner \
   --placement <from .paddock.toml, default split> \
   --cwd <worktree> \
-  --env PADDOCK_SCRIPT=<name> --env WEB_PORT=… --env WEB_URL=… …
+  --env PADDOCK_SCRIPT=<name>
 ```
+
+**Only the selector crosses the command line.** An earlier draft passed the whole
+resolved set as `--env WEB_PORT=… --env OPENAI_API_KEY=…`, which publishes every
+`[env]` value from `.paddock.local.toml` in a process's argv, readable by any
+local user with `ps auxww` — and on §8's shared remote server that is a real
+audience. It would also contradict §6, which writes the same values at mode
+`0600` precisely because they can be secrets. `paddock pane` already runs with
+`cwd` at the worktree, so it loads the config and the ledger entry and resolves
+the environment **for itself**, in-process, before exec. Nothing sensitive ever
+becomes an argument. The same rule binds §7.3's pane and `paddock.shell`.
 
 Note the manifest's `[[panes]]` entry uses the absolute
 `sh -c 'exec "$HERDR_PLUGIN_ROOT/bin/paddock" pane'` form rather than the bare
@@ -1031,6 +1107,17 @@ root (§2.3).
 via `CommandExt::exec`, so the pane *is* the process — signals, exit codes, and
 Ctrl-C behave as expected and Herdr's own pane lifecycle applies, with no
 supervising parent left behind.
+
+**`exec` leaves nobody to print §7.5's banner, so fork the watcher first.** The
+banner is readiness-gated and a cold start is twenty seconds away; by then no
+paddock code is left in the pane. Immediately before `exec`, and only when the
+repo declares `[links]` whose ports belong to this block, paddock spawns a
+detached child that inherits the pane's stdout, polls §7.5's readiness `connect`,
+prints the banner on first success, reports the pane metadata, and exits. It is
+bounded — one shot, a timeout (default 120 s), and exit — so it never becomes the
+supervising parent this design rejects, and a pane whose service never comes up
+is left with a child that has already gone away. Without the fork, §7.2 and §7.5
+are mutually exclusive as written.
 
 Long-running entries suit `placement = "tab"`, one-shot ones `"split"`. Respect
 the config over any default, and never close a pane whose process is still
@@ -1077,15 +1164,35 @@ both small, neither mandatory:
 - **`paddock.shell`** — opens a pane with the environment injected. No files, no
   setup, no gitignore entry. The zero-configuration answer.
 - **The shell shim** — paddock writes `<worktree>/.paddock/env.sh` (§6), and the user
-  adds one line to their shell rc, once:
+  adds a few lines to their shell rc, once:
 
   ```sh
-  [ -n "$HERDR_ENV" ] && [ -r .paddock/env.sh ] && . .paddock/env.sh
+  paddock_env() {
+    [ -n "$HERDR_ENV" ] && [ -r .paddock/env.sh ] || return
+    git ls-files --error-unmatch .paddock/env.sh >/dev/null 2>&1
+    [ $? -eq 1 ] && . .paddock/env.sh
+  }
+  paddock_env
   ```
 
   Herdr opens worktree panes with `cwd` at the worktree root, so every terminal
   in a paddock worktree then carries the environment. This is the closest
   available approximation of Conductor's blanket injection.
+
+  **The tracked-file check is the whole security of this shim, not a nicety.**
+  The rc line runs in whatever directory the shell starts in, and `cwd` is
+  attacker-influenced the moment the user clones someone else's repository: a
+  repo that *commits* `.paddock/env.sh` would otherwise have arbitrary code
+  sourced into an interactive shell, with the user's credentials, the first time
+  a pane opens there. That is the same untrusted-committed-input threat §7.6's
+  URL guard exists for, arriving through a far wider door. paddock's own file is
+  never tracked — §6 has the directory ignore itself and refuses to write over a
+  tracked path — so "git positively reports this file as untracked" cleanly
+  separates paddock's file from the repo's. Exit status 1 from `--error-unmatch`
+  means untracked; **only** that status sources the file. Status 0 means tracked,
+  and any other status means git is absent, this is not a repository, or the
+  check failed — all of which decline. `! git …` would be wrong here: it turns
+  every one of those failures into a source.
 
 Both degrade gracefully: without either, everything paddock launches still works.
 
@@ -1101,11 +1208,23 @@ Four surfaces, in descending order of ambition:
 | Workspace sidebar | `workspace.report_metadata` token for the `primary` link |
 | `paddock.open` | popup picker, then §7.6 |
 
-**Announce on readiness, not on launch.** The allocator's probe run in reverse
-answers "is anything listening yet?", so the banner appears when the service
-actually accepts a connection. Conductor scrapes output and guesses, which is
-why it offers the wrong app; paddock knows *which* port because the repo named it,
-and *when* because it probed.
+**Announce on readiness, not on launch.** Readiness is a TCP **`connect` to
+`127.0.0.1:P`**, retried on an interval until it succeeds or the §7.2 watcher's
+timeout expires, so the banner appears when the service actually accepts a
+connection. Conductor scrapes output and guesses, which is why it offers the
+wrong app; paddock knows *which* port because the repo named it, and *when*
+because it connected.
+
+**It is emphatically not §5.4's bind probe run in reverse**, tempting as the
+symmetry is. That probe binds `0.0.0.0:P` for the length of each attempt, and
+§5.4's own reverse-case note makes the collision explicit: while paddock polled,
+the user's `next dev -p 3110` binding `127.0.0.1:3110` would fail with
+`EADDRINUSE` and die at startup — intermittently, caused by the plugin that was
+supposed to be watching it. And the answer would be wrong anyway: a failed bind
+says something *holds* the port, not that anything *serves* it, so a server that
+binds early would print the banner before it could answer — the exact false
+positive this design exists to avoid. Allocation asks "is this free?" and binds;
+readiness asks "is this serving?" and connects.
 
 **OSC 8 does not work — measured, and independently confirmed.** Herdr's terminal
 consumes the sequence cleanly, with no raw escape codes leaking into the output,
@@ -1145,6 +1264,36 @@ display — without requiring anyone to configure it. `.paddock.local.toml` is t
 right home for an override, since "my server is remote" is a property of the
 machine, not of the repo.
 
+**The platform picks the opener; `PATH` only confirms it is there.** `open` on
+macOS, `xdg-open` on Linux — resolved on `PATH`, and when the one for this
+platform is missing, report it clearly and fall back to printing the URL rather
+than failing silently or reaching for the other platform's binary. Probing
+`PATH` for "the first of `open`, then `xdg-open` that exists" would contradict
+the table above: a headless Linux server that happens to have `xdg-open`
+installed must still print, because the `"auto"` row turns on `DISPLAY` /
+`WAYLAND_DISPLAY`, not on installed binaries. This mirrors `herdr-reviewr`'s
+`src/browser.rs`, with the display check added.
+
+**Guard the URL before it reaches the opener.** This is not optional, and it is
+the one place paddock handles genuinely untrusted input: `[links]` urls come from a
+repo's committed `.paddock.toml`, so cloning a repository and invoking
+`paddock.open` would otherwise hand an arbitrary string to the operating system's
+URL handler. Adopt reviewr's `openable_url` rule:
+
+- `http://` or `https://` only, case-insensitive, with something after the
+  scheme. No `javascript:`, no `file:///`, no `ftp://`.
+- Reject any control character or bidirectional override anywhere in the URL. A
+  destination the display would sanitize must never open as different bytes —
+  otherwise a link rendered as `https://safe.example` can open somewhere else.
+
+The guard runs at open time, not only at validation time, since interpolation
+(§4.3) can compose a URL from parts.
+
+Keep the guard **in this section**. §4.9, §7.1, §7.5, and §14 step 6 all cite it
+as "§7.6's guard", and an implementer who reads §7.6 straight through and finds
+no guard ships `paddock.open` handing committed strings to the system URL
+handler. It has drifted into §7.7 once already.
+
 ### 7.7 Forwarding ports from a remote server
 
 Under `--remote`, paddock allocates ports on a machine the user's laptop cannot
@@ -1174,25 +1323,6 @@ stake: it is interpolated into a command line, and `[remote]` *can* be set in th
 committed file. Reject whitespace, shell metacharacters, and control characters
 rather than passing it through. A `host` of `x; rm -rf ~` must never become a
 command paddock hands anyone to paste.
-
-Probe for the opener on `PATH` and take the first that exists — `open`, then
-`xdg-open` — and error clearly when neither is present rather than failing
-silently. This mirrors `herdr-reviewr`'s `src/browser.rs`.
-
-**Guard the URL before it reaches the opener.** This is not optional, and it is
-the one place paddock handles genuinely untrusted input: `[links]` urls come from a
-repo's committed `.paddock.toml`, so cloning a repository and invoking
-`paddock.open` would otherwise hand an arbitrary string to the operating system's
-URL handler. Adopt reviewr's `openable_url` rule:
-
-- `http://` or `https://` only, case-insensitive, with something after the
-  scheme. No `javascript:`, no `file:///`, no `ftp://`.
-- Reject any control character or bidirectional override anywhere in the URL. A
-  destination the display would sanitize must never open as different bytes —
-  otherwise a link rendered as `https://safe.example` can open somewhere else.
-
-The guard runs at open time, not only at validation time, since interpolation
-(§4.3) can compose a URL from parts.
 
 ---
 
@@ -1231,7 +1361,8 @@ Failures happen inside an async hook with no attached terminal, so reporting is
 not optional.
 
 - **Logs** — `$HERDR_PLUGIN_STATE_DIR/logs/<PADDOCK_ID>/<event>-<ts>.log`, keeping
-  the most recent 20 per worktree. Never log in a repo without `.paddock.toml`.
+  the most recent 20 per worktree. Never log in a repo with neither
+  `.paddock.toml` nor `.paddock.local.toml` (§3.1, §4.8).
 - **Notification** — one per completed hook: result, duration, allocated block.
 - **Sidebar token** — `herdr workspace report-metadata --token paddock=…` showing
   `setup…` while running, the port block on success, `setup failed` on failure.
@@ -1256,14 +1387,15 @@ that `herdr plugin install` will overwrite.
 
 | Situation | Required behaviour |
 |---|---|
-| No `.paddock.toml` | exit 0, silently, no state written |
+| Neither `.paddock.toml` nor `.paddock.local.toml` | exit 0, silently, no state written. **Either file alone activates paddock** (§4.8) — gating on the committed file only would break adopting paddock without committing anything |
 | Malformed `.paddock.toml` | notify with file, line, and reason; exit non-zero; do **not** fall back to defaults |
 | Range exhausted | notify with the range and the count of live blocks; exit non-zero |
 | Recorded block stolen while closed | reallocate, log the change, run `reopen` |
 | Worktree removed outside Herdr | `prune()` reclaims on next claim |
 | Hook exceeds `timeout_ms` | kill the process group, notify, mark failed |
 | Concurrent creates | lock serialises; both get distinct, non-overlapping blocks |
-| Stale ledger lock (crashed hook) | broken after 60 s by atomic rename, logged loudly |
+| Stale ledger lock (crashed hook) | broken after 60 s, under the break lock, by atomic rename; logged loudly |
+| Two hooks breaking the same stale lock | break lock serialises them; the second re-checks, sees a live lock, and does not break it |
 | Stale worktree lock | broken when the holder pid is dead; **never** on the 60 s rule |
 | Lock broken out from under a slow hook | token mismatch on release; guard declines to delete, logs loudly |
 | Corrupt `ports.json` | quarantine to `ports.json.corrupt.<ts>`, notify, rebuild from empty |
@@ -1284,6 +1416,10 @@ that `herdr plugin install` will overwrite.
 | Restored pane holds pre-reallocation env | unavoidable (§2.7); `paddock.status` shows the live block so the difference is visible |
 | `.paddock.local.toml` tracked in git | warn; proceed |
 | `.paddock/env.sh` directory not securable | do not write it; report |
+| `.paddock/env.sh` tracked in git | do not write it; report. It is not paddock's file |
+| Repo ships a committed `.paddock/env.sh` | §7.4's shim declines to source it — untracked is the condition, and a checked-out file is tracked |
+| Secrets in a resolved `[env]` | never on a command line (§7.2); mode `0600` on disk; `.paddock/.gitignore` keeps `git add -A` from staging them |
+| Service never comes up | the §7.2 watcher times out and exits; no banner, no orphaned supervisor |
 | Server has no GUI (remote Linux) | `[links] open = "auto"` prints instead of invoking an opener |
 | `xdg-open` / `open` fails | report it; never swallow |
 
@@ -1348,12 +1484,16 @@ The plugin must be testable without a live Herdr server, because CI has none.
   the mock. Cover: fast path; reallocation when the block is stolen;
   reallocation when `range` changed under a recorded block; overlapping blocks of
   differing `block_size`; exhaustion; `prune()` on a missing path *and* its
-  refusal to prune on an unreadable one; stale-lock breaking; corrupt-ledger
-  quarantine; torn-write recovery.
+  refusal to prune on an unreadable one; stale-lock breaking, including two
+  breakers racing on one stale lock (§5.3) — the second must not carry off the
+  first's fresh replacement; corrupt-ledger quarantine; torn-write recovery.
 - **Lock contention (integration, real subprocesses).** Spawn N copies of the
   actual binary — `env!("CARGO_BIN_EXE_paddock")` — against one temp state dir and
   assert every block is distinct and non-overlapping. Threads will not do: they
   share a pid, which defeats the liveness check the worktree lock depends on.
+  Assert the lock key too: a `removed` event fired with the worktree directory
+  already deleted must derive the *same* `wt.<key>` as its `created` did (§5.3).
+  Deriving it from `PADDOCK_ID` fails this, since `canonicalize` needs the path.
 - **Probe (unit, real sockets).** Note that §12's obvious test does not
   discriminate: with `SO_REUSEADDR` off, holding `127.0.0.1:P` and asserting the
   probe reports busy passes for a *wrong* loopback-probing implementation too.
@@ -1367,6 +1507,13 @@ The plugin must be testable without a live Herdr server, because CI has none.
 - **Config (unit).** Every validation rule in §4.9, each with its own message.
   Plus the merge semantics of §4.8 — tables merging key by key, scalars
   replacing, arrays replacing whole — and that either file alone activates paddock.
+  Include §4.9's two-pass slot assignment: an explicit `slot = 1` on a later
+  entry and an earlier entry with none must not both answer `paddock.1`.
+- **Readiness (unit, real sockets).** A `connect`-based readiness check reports
+  not-ready while nothing listens, ready once something does, and — the test that
+  pins the choice — **leaves the port bindable throughout**: hold no listener,
+  poll readiness, and assert a concurrent `bind` of `127.0.0.1:P` still succeeds.
+  A bind-based implementation fails that assertion, which is the §5.4 collision.
 - **Env resolver (unit, pure).** The highest-value tests after the allocator, and
   the cheapest to write since the module takes config plus a block and returns a
   map. Cover: dependency ordering independent of file order; a cycle reported
@@ -1379,8 +1526,12 @@ The plugin must be testable without a live Herdr server, because CI has none.
 - **Hook dispatch (integration, no server).** Run `paddock hook` with a synthetic
   `HERDR_PLUGIN_EVENT_JSON` against a temp worktree and a temp state dir; assert
   the environment handed to the hook matches §6 exactly.
-- **No-op guarantee.** A worktree with no `.paddock.toml` produces zero output,
-  zero files, and exit 0. Assert on all three.
+- **No-op guarantee.** A worktree with **neither** `.paddock.toml` nor
+  `.paddock.local.toml` produces zero output, zero files, and exit 0. Assert on
+  all three — and assert the complements too: a worktree with only
+  `.paddock.local.toml` allocates, logs, and runs hooks exactly as one with only
+  `.paddock.toml` does. A test that pins the no-op to the committed file alone
+  passes for an implementation that never activates on the local file (§4.8).
 - **End-to-end (manual, documented).** `herdr --session paddock-test` gives an
   isolated server; `herdr plugin link .` the working copy. Never experiment
   against the user's main session.
@@ -1456,9 +1607,10 @@ Each step ends somewhere useful.
 4. **Allocator** — ledger, lock, probe, claim, prune. The `0.0.0.0` probe tests
    land here. Largest and most valuable step.
 5. **Hooks** — created / opened / removed, the §6 ABI, timeouts, logs,
-   `.paddock/env.sh`.
+   `.paddock/env.sh` and its self-ignoring `.gitignore`.
 6. **Reporting** — notifications, workspace and pane metadata, `[links]`, the
-   §7.5 banner, and §7.6's opener with its `"auto"` GUI detection.
+   §7.5 `connect` readiness check and its banner watcher (§7.2), and §7.6's
+   opener with its `"auto"` GUI detection and its URL guard.
 7. **Scripts** — the pane entrypoint, the `paddock.run` picker, positional slots,
    `paddock.shell`.
 8. **Agent prompts** — the §7.3 three-call sequence, `send` semantics,

@@ -40,8 +40,8 @@ herdr plugin install agutier6/herdr-paddock
 ```
 
 Once per machine. Plugins are global to your user, so you never repeat this per
-repo. In repos with no `.paddock.toml`, paddock does nothing at all — no logs, no
-notifications, no state.
+repo. In repos with neither `.paddock.toml` nor `.paddock.local.toml`, paddock
+does nothing at all — no logs, no notifications, no state.
 
 ---
 
@@ -98,16 +98,32 @@ Opens a new pane with everything injected. Nothing to install, nothing to
 gitignore.
 
 **3. The shell shim — every terminal, always.**
-paddock writes `<worktree>/.paddock/env.sh` on every setup and reopen. Add one line
-to your `~/.zshrc` or `~/.bashrc`, once, ever:
+paddock writes `<worktree>/.paddock/env.sh` on every setup and reopen. Add this to
+your `~/.zshrc` or `~/.bashrc`, once, ever:
 
 ```sh
-[ -n "$HERDR_ENV" ] && [ -r .paddock/env.sh ] && . .paddock/env.sh
+paddock_env() {
+  [ -n "$HERDR_ENV" ] && [ -r .paddock/env.sh ] || return
+  git ls-files --error-unmatch .paddock/env.sh >/dev/null 2>&1
+  [ $? -eq 1 ] && . .paddock/env.sh
+}
+paddock_env
 ```
 
 Herdr opens worktree panes with `cwd` at the worktree root, so from then on any
-terminal you open in a paddock worktree has the ports. Add `.paddock/` to your
-`.gitignore`.
+terminal you open in a paddock worktree has the ports.
+
+**Why the git check.** This runs in whatever directory your shell starts in,
+including repositories you cloned from strangers — and sourcing a file means
+running whatever is in it, as you. paddock's own `env.sh` is never tracked, so
+the shim sources the file only when git positively reports it untracked. A repo
+that ships a committed `.paddock/env.sh` is tracked by definition, and gets
+ignored. Don't shorten this to `[ -r .paddock/env.sh ] && . .paddock/env.sh`;
+that version runs a stranger's code the first time you open a pane in their repo.
+
+You don't need a `.gitignore` entry: paddock writes `.paddock/.gitignore`
+containing `*`, so the directory ignores itself and a `git add -A` can't sweep up
+values you put in `.paddock.local.toml`.
 
 The shim is optional. Without it, routes 1 and 2 still work.
 
@@ -198,7 +214,7 @@ A bare string is shorthand for `{ command = "..." }`. Everything sits under one
 | `label` | the script's name |
 | `icon` | none |
 | `placement` | `"split"` — use `"tab"` for long-running things like a dev server |
-| `slot` | its position in the file |
+| `slot` | the first free slot — explicit `slot`s are claimed first, then the rest fill in declaration order |
 
 paddock never closes a pane whose process is still running.
 
@@ -349,11 +365,11 @@ URLs interpolate exactly like `[env]` values, so `$WEB_PORT`, `$PADDOCK_*`, and 
 Mark one link `primary = true` and it appears as a sidebar badge on the
 workspace, visible without focusing anything.
 
-**Links appear when the port is actually listening.** paddock already probes ports
-to allocate them; announcing a link is the same probe run in reverse. So the
-banner in your pane appears the moment the service accepts a connection — not at
-launch, when a cold Next.js start would still be twenty seconds from serving
-anything.
+**Links appear when the port is actually listening.** paddock connects to the
+port until something answers, then prints the banner — so it appears the moment
+the service accepts a connection, not at launch, when a cold Next.js start would
+still be twenty seconds from serving anything. Watching for readiness never
+holds the port itself, so it can't get in the way of the server binding it.
 
 You'll see them in four places:
 
@@ -436,6 +452,11 @@ Merge rules: tables merge key by key, scalars replace, arrays replace whole.
 
 This gives `[env]` a clean split — the committed file holds shared,
 non-sensitive values; the local file holds anything machine-specific or secret.
+
+Secrets stay off command lines: paddock hands resolved values to the processes it
+launches as environment, never as arguments, so an API key never shows up in
+`ps`. The copy it writes for the shell shim is mode `0600` in a directory that
+ignores itself in git.
 
 **Either file activates paddock.** A repo with only `.paddock.local.toml` works
 fine, which lets you adopt paddock without committing anything.
@@ -585,8 +606,9 @@ Either move the prompt inline, or have the agent read the variable from its own
 environment — it's already there.
 
 **A link never appeared.** The banner waits for the port to accept a connection,
-so a missing link means the service never came up — check the pane's output.
-`paddock.open` lists every configured link regardless of whether it's live.
+and gives up after two minutes, so a missing link usually means the service never
+came up or took longer than that — check the pane's output. `paddock.open` lists
+every configured link regardless of whether it's live.
 
 **The primary checkout has no ports.** Worktree events only fire for worktrees.
 In your main checkout, commands fall back to their own defaults — the `:-3000`
