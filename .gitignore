@@ -1,0 +1,5 @@
+/target
+# Produced by scripts/build.sh at install time; never committed.
+/bin
+.paddock.local.toml
+.paddock/

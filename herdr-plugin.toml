@@ -1,0 +1,152 @@
+id = "paddock"
+name = "paddock"
+version = "0.1.0"
+min_herdr_version = "0.8.0"
+description = "Per-worktree ports, lifecycle hooks, and run scripts, declared in .paddock.toml"
+platforms = ["macos", "linux"]
+
+# Runs at `herdr plugin install`, never at `herdr plugin link`. See scripts/build.sh:
+# it downloads a matching release asset and falls back to `cargo build --release`.
+[[build]]
+command = ["./scripts/build.sh"]
+
+# Prunes ledger entries for worktrees removed outside Herdr, which never fire
+# worktree.removed. Silent in every repo that does not use paddock.
+[[startup]]
+command = ["bin/paddock", "startup"]
+
+# Relative commands resolve against the plugin root, and cwd is the plugin root
+# (SPEC §2.3) — so no `sh -c` wrapper, and no shell fork on the machine-wide
+# no-op path that fires for every repo on the machine.
+[[events]]
+on = "worktree.created"
+command = ["bin/paddock", "hook"]
+
+[[events]]
+on = "worktree.opened"
+command = ["bin/paddock", "hook"]
+
+[[events]]
+on = "worktree.removed"
+command = ["bin/paddock", "hook"]
+
+# A pane's cwd is NOT the plugin root — paddock passes --cwd <worktree> — so this
+# one entry uses the absolute form (SPEC §2.3).
+[[panes]]
+id = "runner"
+title = "paddock"
+placement = "split"
+command = ["sh", "-c", "exec \"$HERDR_PLUGIN_ROOT/bin/paddock\" pane"]
+
+# ---------------------------------------------------------------------------
+# Actions are fixed at install time (SPEC §2.4), so the run-script surface is a
+# picker plus nine positional accelerators rather than one action per script.
+# ---------------------------------------------------------------------------
+
+[[actions]]
+id = "run"
+title = "paddock: run a script"
+description = "Pick from every script this repo declares"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "1"
+title = "paddock: script 1"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "2"
+title = "paddock: script 2"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "3"
+title = "paddock: script 3"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "4"
+title = "paddock: script 4"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "5"
+title = "paddock: script 5"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "6"
+title = "paddock: script 6"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "7"
+title = "paddock: script 7"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "8"
+title = "paddock: script 8"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "9"
+title = "paddock: script 9"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "open"
+title = "paddock: open a link"
+description = "Pick from every link this repo declares"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "forward"
+title = "paddock: forward ports"
+description = "Print the ssh -L command for this worktree's block"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "shell"
+title = "paddock: shell"
+description = "A terminal with this worktree's environment injected"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "status"
+title = "paddock: status"
+description = "Config found, port block, ledger entry, and a live probe"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "logs"
+title = "paddock: logs"
+description = "Tail this worktree's most recent hook log"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "setup"
+title = "paddock: re-run setup"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]
+
+[[actions]]
+id = "teardown"
+title = "paddock: re-run teardown"
+contexts = ["workspace"]
+command = ["bin/paddock", "action"]

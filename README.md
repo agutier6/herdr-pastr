@@ -2,9 +2,9 @@
 
 Per-worktree ports, lifecycle hooks, and run scripts for [Herdr](https://github.com/qdentity/herdr).
 
-> **Status: design, not yet implemented.** This README describes the intended
-> behavior and is the working document for shaping it. See [SPEC.md](SPEC.md)
-> for the implementation contract.
+> **Status: implemented, and verified against a live `herdr 0.8.0`.** See
+> [SPEC.md](SPEC.md) for the implementation contract, including the platform
+> facts that were measured rather than assumed.
 
 ---
 
@@ -103,7 +103,9 @@ your `~/.zshrc` or `~/.bashrc`, once, ever:
 
 ```sh
 paddock_env() {
-  [ -n "$HERDR_ENV" ] && [ -r .paddock/env.sh ] || return
+  [ -n "$HERDR_ENV" ] || return
+  [ -d .paddock ] && [ ! -L .paddock ] || return
+  [ -r .paddock/env.sh ] && [ ! -L .paddock/env.sh ] || return
   git ls-files --error-unmatch .paddock/env.sh >/dev/null 2>&1
   [ $? -eq 1 ] && . .paddock/env.sh
 }
@@ -121,9 +123,21 @@ that ships a committed `.paddock/env.sh` is tracked by definition, and gets
 ignored. Don't shorten this to `[ -r .paddock/env.sh ] && . .paddock/env.sh`;
 that version runs a stranger's code the first time you open a pane in their repo.
 
-You don't need a `.gitignore` entry: paddock writes `.paddock/.gitignore`
+The `-L` tests are there for the same reason. `git ls-files` answers about
+paths in the index, so a repo that commits `.paddock` as a symlink into a
+tracked directory gets "untracked" for a file git is tracking, and the git
+check alone would source it. paddock only ever writes a real directory with a
+real file in it, so the guards never reject its own.
+
+You don't need a `.gitignore` entry for it: paddock writes `.paddock/.gitignore`
 containing `*`, so the directory ignores itself and a `git add -A` can't sweep up
-values you put in `.paddock.local.toml`.
+the resolved values — including any secret — that paddock writes into
+`.paddock/env.sh`.
+
+That covers paddock's own file and nothing else. `.paddock.local.toml` sits at
+the repo root, outside that directory, so **it still needs a `.gitignore` line
+of yours**; paddock warns rather than silently accepting it if it finds the file
+tracked.
 
 The shim is optional. Without it, routes 1 and 2 still work.
 
@@ -154,8 +168,9 @@ WORKFLOW_WEB_PORT = 9
 ```
 
 `reserved` has to come *before* `[ports.names]` — in TOML a bare key written
-after a table header belongs to that table, so putting it below would quietly
-turn it into a port name.
+after a table header belongs to that table, so putting it below makes it a
+`[ports.names]` entry. paddock rejects that outright rather than inventing a port
+called `reserved`: `[ports.names] reserved must be an integer; got a table`.
 
 Unnamed offsets inside the block are still reserved for you; `reserved` is
 documentation for humans and has no effect.
@@ -255,6 +270,12 @@ shouldn't have to decide whether the thing you want is a script or a prompt.
 Exactly one of `prompt` or `prompt_file` is required. A missing `prompt_file` is
 an error at load, not a silent skip.
 
+A prompt entry may not set `placement = "popup"` or `"overlay"`. Herdr opens
+those against the active pane and answers without naming the pane it made, and
+starting an agent needs that name — so paddock rejects the combination when it
+loads the file rather than failing the first time you press the key. `"split"`,
+`"tab"`, and `"zoomed"` all work.
+
 **Referring to files.** The agent starts with `cwd` at the worktree root, so
 relative paths in a prompt resolve the way you'd expect — `@docs/conventions.md`,
 "read `src/db/schema.ts` first", and so on all work, and they point at *this*
@@ -287,9 +308,11 @@ rule. Passing them through untouched is what makes `.claude/commands/*.md`
 reusable here at all.
 
 If a file-based prompt needs this worktree's values, it doesn't need
-interpolation — the agent process already has them in its environment. Write
-"the dashboard is on the port in `$WEB_PORT`" and let the agent read its own
-env.
+interpolation — an agent paddock started already has them in its environment.
+Write "the dashboard is on the port in `$WEB_PORT`" and let the agent read its
+own env. (This holds for the default `target = "new"`, where paddock opened the
+pane. With `target = "focused"` the agent is one you started, so it has whatever
+environment its pane was given — the shell shim is what covers that case.)
 
 **Waiting for the agent to be free.** By default paddock holds a prompt until the
 target agent has settled, then submits. Set `send = "now"` to submit regardless:
@@ -365,20 +388,38 @@ URLs interpolate exactly like `[env]` values, so `$WEB_PORT`, `$PADDOCK_*`, and 
 Mark one link `primary = true` and it appears as a sidebar badge on the
 workspace, visible without focusing anything.
 
-**Links appear when the port is actually listening.** paddock connects to the
-port until something answers, then prints the banner — so it appears the moment
-the service accepts a connection, not at launch, when a cold Next.js start would
-still be twenty seconds from serving anything. Watching for readiness never
-holds the port itself, so it can't get in the way of the server binding it.
+**The banner appears when the port is actually listening.** paddock connects to
+the port until something answers, then prints the banner — so it appears the
+moment the service accepts a connection, not at launch, when a cold Next.js
+start would still be twenty seconds from serving anything. Watching for
+readiness never holds the port itself, so it can't get in the way of the server
+binding it.
 
-You'll see them in four places:
+You'll see links in four places. Only the banner waits; the other three are
+declarations, and they show the port you named as soon as there is one, whether
+or not anything is serving it yet:
 
-| Where | What |
-|---|---|
-| The script's pane | a banner listing every link, printed once its port responds |
-| The pane's tab | `dev · :3110` |
-| The workspace sidebar | the `primary` link's port |
-| `paddock.open` | a picker of all links, which opens the one you choose |
+| Where | What | Waits for the port? |
+|---|---|---|
+| The script's pane | a banner, one line per link, each printed once **its own** port responds | **yes** |
+| The pane's tab | `dev · :3110`, from the moment the pane opens | no |
+| The workspace sidebar | the `primary` link's port, from setup onward | no |
+| `paddock.open` | a picker of all links, which opens the one you choose | no |
+
+A link whose port never answers simply gets no line, so the banner is a record
+of what is actually up rather than a list of intentions. What paddock waits on
+is a connection to loopback, so the *host* decides which links wait at all:
+`http://localhost` is waited on at `:80` even though it names no port, and
+`https://status.example.com:3000` is not waited on at all even though it names
+one — there is nothing on this machine to ask. A link with nothing here to wait
+for appears as soon as the first link that *does* answer comes up, or straight
+away if no link in the repo names a local port.
+
+The tab title and the sidebar badge answer a different question, so they show
+only a port you actually wrote: `http://localhost` gives a plain `dev` and a
+badge with no number, even though the banner waited on `:80` to print it, and a
+link pointing at another machine contributes neither. A port in those two places
+is one of this worktree's, or it is nothing.
 
 The banner prints **full URLs** as plain text. Herdr doesn't render terminal
 hyperlink escapes, but most terminals spot a bare `http://localhost:3110` on
@@ -428,10 +469,76 @@ timeout_ms = 900000                        # default 15 min
 
 Hooks run with `cwd` at the worktree root and the full environment below. Exit
 non-zero to fail; failure surfaces as a notification and a `setup failed`
-sidebar token, and never blocks Herdr.
+sidebar token, and never blocks Herdr. A hook that overruns `timeout_ms` has its
+whole process group killed, so a `docker compose up` cannot outlive it.
+
+A hook's stdout and stderr *are* paddock's log file for that event, opened for
+append and handed straight to the hook, so `paddock.logs` shows what your script
+printed with no pipe in between. Two things follow. Redirecting to the file by
+name — `echo x > /dev/stdout`, `… | tee /dev/stdout` — is refused on Linux with a
+permission error rather than quietly truncating the log back to nothing; write to
+stdout normally and it just works. And whatever the hook leaves running keeps
+those descriptors — see *My setup hook backgrounds a dev server* under **When
+things look wrong**.
 
 `reopen` fires on **every** open, so make it idempotent and cheap when nothing
 has changed.
+
+**`teardown` is special, and it is worth knowing why.** Herdr deletes the
+worktree checkout *before* it announces the removal — so by the time paddock
+hears about it, both `.paddock.toml` and `scripts/paddock/teardown.sh` have gone
+with the directory they lived in. A teardown hook would therefore never run
+once.
+
+So paddock keeps a copy. On every `created` and `opened` it stages the teardown
+script and this worktree's resolved environment inside its own state directory,
+and on removal it runs that copy. Two consequences to design your script around:
+
+- **`cwd` is the primary checkout**, not the worktree — the worktree is the one
+  thing guaranteed not to exist. `PADDOCK_WORKTREE` still names the old path.
+- **The script that runs is the one that was there at the last open**, not
+  whatever HEAD says now. Edit a teardown hook and reopen the worktree to stage
+  it.
+
+The copy holds this worktree's resolved environment, secrets and all, so it is
+written mode `0600` in paddock's own state directory and deleted along with the
+ledger entry once the removal that runs it is done. A copy nothing ever consumes
+— a worktree whose removal spells its path differently than the `created` that
+staged it, which is what a symlinked home can produce — is collected rather than
+left for the life of the machine: the next time a worktree paddock has state for
+is removed, that removal discards the staged copies belonging to no worktree
+paddock still records, and names each one in the plugin's command output. Removing a worktree
+in a repo that never used paddock collects nothing and says nothing, so a stray
+copy waits for a removal in a repo that does.
+
+The collector errs entirely towards keeping, because discarding a copy that was
+still going to run is worse than leaving one that never will — the teardown
+would silently not happen and the ports would go back with your services still
+bound to them. So it keeps every copy whose worktree paddock still has a ledger
+entry for, under either spelling of the path; every copy whose checkout is still
+on disk; every copy for a worktree a removal is running right now; and every
+directory it cannot identify — a copy whose own record of which worktree it
+belongs to is unreadable is the one thing it will never reclaim. If the ledger
+cannot be read it collects nothing at all rather than treating an unreadable
+file as an empty one.
+
+Everything else holds: the ports are still in the environment, so the hook can
+stop what is bound to them, and the block is released afterwards either way.
+The removal takes the same per-worktree lock every other lifecycle event takes,
+so it never tears down underneath a running hook: if another paddock process is
+mid-hook on that worktree, the removal **queues behind it**, and a
+`herdr worktree remove` issued in the middle of a long setup will sit there
+rather than come straight back. It waits out `timeout_ms` — the same budget the
+hook it is queued behind is running on — before giving up. Waiting is the point:
+releasing the block while a hook is still binding those ports would hand them to
+the next worktree that asks. If the wait runs out, paddock reports it and leaves
+the block recorded, and a later allocation reclaims it once that process is
+gone. The queueing is the staged teardown's, so it is repos with a `teardown`
+that see it — with nothing staged there is no hook to run and nothing to wait
+for, and a removal that finds the lock held gives up at once, leaving the block
+to that same later allocation.
+`docker compose -p "$COMPOSE_PROJECT_NAME" down -v` needs none of this context
+and is the case worth optimising for.
 
 ---
 
@@ -527,7 +634,7 @@ merge = { prompt_file = ".claude/commands/merge.md", icon = "🔀" }
 From a shell:
 
 ```
-herdr plugin action invoke paddock.run --plugin ai.artu.paddock
+herdr plugin action invoke paddock.run
 ```
 
 Keybindings are yours to set, in your Herdr config. The picker is the only one
@@ -556,17 +663,24 @@ Beyond your own `[ports.names]` and `[env]` entries:
 
 | Variable | Notes |
 |---|---|
-| `PADDOCK_EVENT` | `created` \| `opened` \| `removed` |
+| `PADDOCK_EVENT` | `created` \| `opened` \| `removed` when the worktree event ran the hook; **empty** in anything you started yourself — a script, `paddock.shell`, an agent, and a hook re-run from `paddock.setup` or `paddock.teardown` |
 | `PADDOCK_WORKTREE` | this worktree's real path — also `cwd` |
 | `PADDOCK_PRIMARY` | the primary checkout's real path |
 | `PADDOCK_BRANCH` | may be **empty** — detached HEAD has no branch |
 | `PADDOCK_REPO_KEY` | Herdr's repo key |
 | `PADDOCK_ID` | stable identity — survives port reallocation and branch renames |
-| `PADDOCK_WORKSPACE_ID` | may be empty on `removed` |
+| `PADDOCK_WORKSPACE_ID` | may be empty on `removed`, and empty in a shell the shim set up — that file outlives the workspace that wrote it |
 | `PADDOCK_PORT_BASE` | first port of the block |
 | `PADDOCK_PORT_COUNT` | block size |
 | `PADDOCK_PORTS` | the full block, comma-separated |
 | `PADDOCK_FORCED` | `1` on a forced removal |
+
+**Don't hang work off `PADDOCK_EVENT` that you'd mind skipping.** It says which
+event ran the hook, and pressing `paddock.setup` to re-run that same hook by
+hand is not an event — so `case "$PADDOCK_EVENT" in created) seed_db ;; esac`
+falls through and the hook exits 0 having done nothing, at the moment you are
+sitting there watching it. Give the empty value an arm, or decide from the
+worktree itself: `[ -d node_modules ] || pnpm install`.
 
 **Namespace durable resources by `PADDOCK_ID`, never by a port.** Ports can be
 reallocated; the identity never changes. Deriving a Docker volume name from a
@@ -577,8 +691,9 @@ port means losing that volume the first time the block moves.
 ## When things look wrong
 
 `paddock.status` is the first stop. It reports the plugin version, which config
-files it found and where it looked, the allocated block, the ledger entry, and a
-live probe of what is actually listening on each port.
+files it found and where it looked, the allocated block, the ledger entry, a
+live probe of what is actually listening on each port, and the reason if a
+`[links]` url would not resolve.
 
 A few behaviors worth knowing before they surprise you:
 
@@ -595,6 +710,16 @@ session restore. If a block was reallocated while the session was down, a
 restored long-running pane still holds the values it launched with. Restart that
 pane.
 
+**paddock says the ledger could not be read.** `ports.json` in the plugin's
+state directory — `paddock.status` prints the path — is damaged, usually by a
+write that ran out of disk. Anything that only reads it reports that rather than
+answering "no ports here", because the two are not the same and treating them
+alike skips the teardown of a worktree whose services are still running. The
+next worktree paddock opens moves the file aside as
+`ports.json.corrupt.<timestamp>` and rebuilds from empty, which costs at most a
+reallocation, since every port is probed before it is handed out. So: open a
+worktree, or move the file out of the way yourself.
+
 **My prompt never arrived.** The target agent was still working when
 `send_timeout_ms` ran out, so paddock reported it rather than interrupting a turn
 in progress. Either wait and run it again, or set `send = "now"` on that entry
@@ -602,21 +727,66 @@ if interrupting is what you actually want.
 
 **`$WEB_PORT` wasn't substituted in my prompt.** It came from `prompt_file`,
 which is passed through verbatim so that another tool's `$ARGUMENTS` survives.
-Either move the prompt inline, or have the agent read the variable from its own
-environment — it's already there.
+Move the prompt inline — that works whatever the entry targets — or have the
+agent read the variable from its own environment, which is already there in any
+agent paddock started. A `target = "focused"` agent has whatever its pane was
+given, so that route needs the shell shim.
 
-**A link never appeared.** The banner waits for the port to accept a connection,
-and gives up after two minutes, so a missing link usually means the service never
-came up or took longer than that — check the pane's output. `paddock.open` lists
-every configured link regardless of whether it's live.
+**A link never appeared.** Each link waits for **its own** port to accept a
+connection and gives up after two minutes, so one missing line usually means
+that service never came up or took longer than that — check the pane's output.
+Readiness is a connection to loopback on this machine, so a link naming a host
+somewhere else has nothing here to wait for: it prints alongside the first link
+that does come up, and if no link names a local port the whole banner prints at
+once.
+`paddock.open` lists every configured link regardless of whether it's live.
+Prompt entries get no banner: that pane belongs to the agent.
 
 **The primary checkout has no ports.** Worktree events only fire for worktrees.
 In your main checkout, commands fall back to their own defaults — the `:-3000`
-in `${WEB_PORT:-3000}`.
+in `${WEB_PORT:-3000}`. `paddock.open` there still opens any link that refers to
+nothing, like `https://docs.example.com/guide` — it reads the same in every
+checkout, and refusing it because some *other* entry needs a port would say
+something untrue about this one. A link that does refer to something is shown as
+you wrote it, `$WEB_PORT` and all, and is not opened: there is no port to
+substitute in, and a browser tab pointed at a literal
+`http://localhost:$WEB_PORT` would tell you less than the message does.
 
-**Setup is still running.** Setup can take minutes. Launching a script while it
-is in flight tells you so, rather than silently starting a dev server against a
-database that isn't up yet.
+**Removing a worktree didn't come back straight away.** A removal with a
+teardown to run waits for any hook still running against that worktree before it
+tears anything down, so a `herdr worktree remove` aimed at a worktree whose
+setup is mid-flight sits there until that setup finishes, waiting out that
+hook's own `timeout_ms` before it gives up. It is waiting on purpose: the block
+cannot be released while a hook is still binding its ports. If it waits too long
+it says so and leaves the block recorded for a later allocation to reclaim. A
+repo that declares no `teardown` has nothing to run there and does not wait at
+all.
+
+**A removal said it was stale and tore nothing down.** A removal that waited for
+a hook can have waited a long time, so before it destroys anything it re-checks
+what is under that worktree's path: the checkout, the copy of your teardown
+script, and the ledger entry. If a worktree has been created at that same path in
+the meantime — `herdr worktree remove art-902 && herdr worktree create art-902`
+is enough — everything keyed on the path now describes the *new* one, and running
+the old teardown would stop the stack that just came up and hand its ports away.
+So it stops, says so, and leaves the staged copy for the worktree that holds the
+path now. The old block goes back on its own the next time paddock allocates.
+
+**Setup is still running.** Setup can take minutes. Launching a script — or
+`paddock.shell`, or an agent — while it is in flight tells you so and waits for
+it, rather than silently starting a dev server against a database that isn't up
+yet. Ctrl-C if you would rather not wait.
+
+**My setup hook backgrounds a dev server.** That works, and it keeps running
+after the hook returns. Its stdout and stderr are the log file itself rather
+than a pipe that dies with paddock, so nothing kills it and its output keeps
+arriving in that log — for as long as the process lives, which for a watcher or
+a crash-restart loop can be a lot of output. paddock bounds that at the next
+lifecycle event for the worktree: a log past a few megabytes is emptied then,
+with a line saying so, and it keeps the descriptor your server is writing
+through rather than deleting the file out from under it. Redirect with
+`>/dev/null 2>&1 &` if you want it silent, and `paddock.logs` shows the end of
+the file rather than all of it.
 
 ---
 
