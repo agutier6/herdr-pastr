@@ -1360,19 +1360,19 @@ mod tests {
       "data": {
         "type": "worktree_created",
         "workspace": {
-          "workspace_id": "ws-1", "label": "art-902", "active_tab_id": "t1",
+          "workspace_id": "ws-1", "label": "feature-a", "active_tab_id": "t1",
           "number": 1, "pane_count": 1, "tab_count": 1, "focused": true,
           "agent_status": "idle", "tokens": {},
           "worktree": {
-            "repo_key": "/repo/.git", "repo_name": "reporting-platform",
-            "repo_root": "/repo", "checkout_path": "/wt/art-902",
+            "repo_key": "/repo/.git", "repo_name": "web-app",
+            "repo_root": "/repo", "checkout_path": "/wt/feature-a",
             "is_linked_worktree": true
           }
         },
         "worktree": {
-          "path": "/wt/art-902", "label": "art-902", "is_bare": false,
+          "path": "/wt/feature-a", "label": "feature-a", "is_bare": false,
           "is_detached": false, "is_prunable": false, "is_linked_worktree": true,
-          "branch": "art-902-human-review-gate", "open_workspace_id": "ws-1"
+          "branch": "feature-a-human-review-gate", "open_workspace_id": "ws-1"
         }
       }
     }"#;
@@ -1679,10 +1679,10 @@ mod tests {
     fn a_created_payload_parses() {
         let e = Event::parse(Some("worktree.created"), CREATED).unwrap();
         assert_eq!(e.kind, Kind::Created);
-        assert_eq!(e.worktree_path, PathBuf::from("/wt/art-902"));
-        assert_eq!(e.branch, "art-902-human-review-gate");
+        assert_eq!(e.worktree_path, PathBuf::from("/wt/feature-a"));
+        assert_eq!(e.branch, "feature-a-human-review-gate");
         assert_eq!(e.workspace_id, "ws-1");
-        assert_eq!(e.repo_name, "reporting-platform");
+        assert_eq!(e.repo_name, "web-app");
         assert_eq!(e.repo_root, "/repo");
         assert!(!e.already_open);
     }
@@ -1720,14 +1720,14 @@ mod tests {
 
     #[test]
     fn identity_is_stable_across_ports_and_branches_and_hashes_the_path() {
-        let a = identify(Path::new("/wt/art-902"), "reporting-platform");
-        let b = identify(Path::new("/wt/art-902"), "reporting-platform");
+        let a = identify(Path::new("/wt/feature-a"), "web-app");
+        let b = identify(Path::new("/wt/feature-a"), "web-app");
         assert_eq!(a.id, b.id);
-        assert!(a.id.starts_with("reporting_platform_"));
-        assert_eq!(a.id.len(), "reporting_platform_".len() + 8);
+        assert!(a.id.starts_with("web_app_"));
+        assert_eq!(a.id.len(), "web_app_".len() + 8);
 
         // Two paths that sanitize to the same name still differ by hash.
-        let c = identify(Path::new("/wt/other"), "reporting.platform");
+        let c = identify(Path::new("/wt/other"), "web.app");
         assert_ne!(a.id, c.id);
     }
 

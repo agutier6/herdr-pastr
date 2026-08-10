@@ -29,7 +29,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Deliberately bare rather than reverse-DNS. Herdr names an action
 /// `<plugin_id>.<action_id>` in a keybinding and rejects a dot inside an action
 /// id — measured against 0.8.0 — so this is the only id under which the action
-/// a user binds is spelled `paddock.run` rather than `ai.artu.paddock.run`.
+/// a user binds is spelled `paddock.run` rather than `com.example.paddock.run`.
 pub const PLUGIN_ID: &str = "paddock";
 
 /// The committed config file.

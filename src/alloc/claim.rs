@@ -601,10 +601,10 @@ mod tests {
         let td = TempDir::new("claim-teardown");
         let state = td.child_dir("state");
         let real = td.child_dir("real");
-        let wt_real = td.child_dir("real/art-902");
+        let wt_real = td.child_dir("real/feature-a");
         let link = td.join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        let as_seen = link.join("art-902");
+        let as_seen = link.join("feature-a");
 
         let created = request(&as_seen, "art902");
         assert_ne!(
@@ -771,12 +771,12 @@ mod tests {
         let td = TempDir::new("claim-entry");
         let state = td.child_dir("state");
         let wt = td.child_dir("wt-a");
-        let mut r = request(&wt, "reporting_platform_a3f19c22");
+        let mut r = request(&wt, "web_app_a3f19c22");
         r.branch = String::new(); // detached HEAD: §10 says proceed
         claim(&state, &r, &FakeProbe::all_free()).unwrap();
 
         let e = lookup(&state, &wt, &r.canonical).unwrap().unwrap();
-        assert_eq!(e.id, "reporting_platform_a3f19c22");
+        assert_eq!(e.id, "web_app_a3f19c22");
         assert_eq!(e.size, 10);
         assert_eq!(e.repo_key, "/repo/.git");
         assert_eq!(e.repo_root, "/repo");

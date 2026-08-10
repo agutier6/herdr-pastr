@@ -216,16 +216,16 @@ mod tests {
             "unknown_future_field": 42,
             "worktree": {
                 "repo_key": "/repo/.git",
-                "repo_name": "reporting-platform",
+                "repo_name": "web-app",
                 "repo_root": "/repo",
-                "checkout_path": "/wt/art-902",
+                "checkout_path": "/wt/feature-a",
                 "is_linked_worktree": true
             }
         }"#;
         let c: InvocationContext = serde_json::from_str(raw).unwrap();
         assert_eq!(c.workspace_id.as_deref(), Some("ws1"));
         assert_eq!(c.focused_pane_id.as_deref(), Some("p9"));
-        assert_eq!(c.worktree.unwrap().checkout_path, "/wt/art-902");
+        assert_eq!(c.worktree.unwrap().checkout_path, "/wt/feature-a");
     }
 
     #[test]

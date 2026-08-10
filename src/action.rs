@@ -72,9 +72,9 @@ impl Context {
     /// A pane learns its own root from `getcwd`, which has already resolved
     /// every symlink on the way, and the two spellings differ through any of
     /// them — `/tmp` on macOS, a symlinked home. A lock keyed on the resolved
-    /// form takes `wt.<sha256(/private/tmp/wt/art-902)>.lock.d` while the
+    /// form takes `wt.<sha256(/private/tmp/wt/feature-a)>.lock.d` while the
     /// `worktree.opened` for the same checkout holds
-    /// `wt.<sha256(/tmp/wt/art-902)>.lock.d`; both `mkdir`s succeed, and two
+    /// `wt.<sha256(/tmp/wt/feature-a)>.lock.d`; both `mkdir`s succeed, and two
     /// copies of the repo's setup hook run against one port block. The ledger
     /// recorded the original at `created`, and it is the only place that
     /// spelling survives into a pane.
@@ -397,7 +397,7 @@ mod tests {
         Context {
             root: root.to_path_buf(),
             discovery: Discovery::at(root),
-            ident: event::identify(root, "reporting-platform"),
+            ident: event::identify(root, "web-app"),
             cfg: None,
             cfg_error: None,
             entry,
@@ -411,7 +411,7 @@ mod tests {
         Entry {
             base: 3100,
             size: 10,
-            id: "reporting_platform_a3f19c22".into(),
+            id: "web_app_a3f19c22".into(),
             path_as_seen: as_seen.to_string_lossy().into_owned(),
             repo_key: "/repo/.git".into(),
             repo_root: "/repo".into(),
@@ -440,11 +440,11 @@ mod tests {
     fn a_pane_keys_the_worktree_lock_on_the_path_herdr_reported() {
         let td = TempDir::new("ctx-as-seen");
         let checkouts = td.child_dir("checkouts");
-        td.child_dir("checkouts/art-902");
+        td.child_dir("checkouts/feature-a");
         let link = td.join("home-link");
         std::os::unix::fs::symlink(&checkouts, &link).unwrap();
 
-        let as_seen = link.join("art-902");
+        let as_seen = link.join("feature-a");
         let resolved = fs::canonicalize(&as_seen).unwrap();
         assert_ne!(
             resolved, as_seen,

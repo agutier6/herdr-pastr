@@ -671,7 +671,7 @@ mod tests {
             Server {
                 client: Client {
                     socket: path,
-                    source: "ai.artu.paddock".to_string(),
+                    source: "com.example.paddock".to_string(),
                 },
                 requests: rx,
                 dir,
@@ -692,7 +692,7 @@ mod tests {
     fn offline() -> Client {
         Client {
             socket: PathBuf::from("/nonexistent/paddock/herdr.sock"),
-            source: "ai.artu.paddock".to_string(),
+            source: "com.example.paddock".to_string(),
         }
     }
 
@@ -748,7 +748,7 @@ mod tests {
             "result": {
                 "type": "plugin_pane_opened",
                 "plugin_pane": {
-                    "plugin_id": "ai.artu.paddock",
+                    "plugin_id": "com.example.paddock",
                     "entrypoint": "runner",
                     "pane": {
                         "pane_id": "pane-7", "tab_id": "tab-2", "terminal_id": "t1",
@@ -762,7 +762,7 @@ mod tests {
         let opened = s
             .client
             .pane_open(&PaneOpen {
-                plugin_id: "ai.artu.paddock".into(),
+                plugin_id: "com.example.paddock".into(),
                 entrypoint: "runner".into(),
                 placement: Some("popup".into()),
                 cwd: Some(PathBuf::from("/wt")),
@@ -791,7 +791,7 @@ mod tests {
     fn pane_open_rejects_sizes_and_placements_the_schema_would() {
         let c = offline();
         let base = PaneOpen {
-            plugin_id: "ai.artu.paddock".into(),
+            plugin_id: "com.example.paddock".into(),
             entrypoint: "runner".into(),
             ..PaneOpen::default()
         };
@@ -910,7 +910,7 @@ mod tests {
             .unwrap();
         let p = &s.request()["params"];
         assert_eq!(p["workspace_id"], json!("ws1"));
-        assert_eq!(p["source"], json!("ai.artu.paddock"));
+        assert_eq!(p["source"], json!("com.example.paddock"));
         assert_eq!(p["tokens"]["paddock"], json!("3110-3119"));
         assert_eq!(p["tokens"]["paddock-old"], Value::Null);
         assert_eq!(p["ttl_ms"], json!(60_000));
@@ -958,7 +958,7 @@ mod tests {
 
         let e = c
             .pane_open(&PaneOpen {
-                plugin_id: "ai.artu.paddock".into(),
+                plugin_id: "com.example.paddock".into(),
                 entrypoint: "runner".into(),
                 direction: Some("left".into()),
                 ..PaneOpen::default()

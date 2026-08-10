@@ -117,14 +117,14 @@ fn a_removed_event_derives_the_same_lock_key_as_its_created_did() {
     let root = TempRoot::new("lockkey");
     let state = root.path().join("state");
     let real = root.path().join("checkouts");
-    let worktree = real.join("art-902");
+    let worktree = real.join("feature-a");
     fs::create_dir_all(&worktree).unwrap();
 
     // Herdr reports the path it knows, which may reach the worktree through a
     // symlinked home directory — precisely when canonical and as-seen diverge.
     let link = root.path().join("home-link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let as_seen = link.join("art-902");
+    let as_seen = link.join("feature-a");
 
     let at_created = worktree_lock_key(&as_seen);
     assert_ne!(
@@ -162,15 +162,15 @@ fn a_removed_event_derives_the_same_lock_key_as_its_created_did() {
 /// The lexical transform is the whole mechanism, so pin its shape.
 #[test]
 fn the_lock_key_is_a_stable_lexical_digest() {
-    let key = worktree_lock_key(Path::new("/Users/alex/.herdr/worktrees/art-902"));
+    let key = worktree_lock_key(Path::new("/Users/you/.herdr/worktrees/feature-a"));
     assert_eq!(key.len(), 16);
     assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
     assert_eq!(
         key,
-        worktree_lock_key(Path::new("/Users/alex/.herdr/worktrees/./art-902/"))
+        worktree_lock_key(Path::new("/Users/you/.herdr/worktrees/./feature-a/"))
     );
     assert_ne!(
         key,
-        worktree_lock_key(Path::new("/Users/alex/.herdr/worktrees/art-903"))
+        worktree_lock_key(Path::new("/Users/you/.herdr/worktrees/feature-b"))
     );
 }

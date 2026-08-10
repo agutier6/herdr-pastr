@@ -229,8 +229,8 @@ mod tests {
 
     #[test]
     fn sanitize_collapses_runs_and_lowercases() {
-        assert_eq!(sanitize_name("reporting-platform"), "reporting_platform");
-        assert_eq!(sanitize_name("Artu.AI//repo"), "artu_ai_repo");
+        assert_eq!(sanitize_name("web-app"), "web_app");
+        assert_eq!(sanitize_name("My.Org//repo"), "my_org_repo");
         assert_eq!(sanitize_name("!!!"), "repo");
         assert_eq!(sanitize_name("--lead"), "lead");
     }

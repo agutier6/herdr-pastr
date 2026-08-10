@@ -983,7 +983,7 @@ mod tests {
                 primary: root.to_path_buf(),
                 branch: "main".into(),
                 repo_key: "/repo/.git".into(),
-                id: "reporting_platform_a3f19c22".into(),
+                id: "web_app_a3f19c22".into(),
                 workspace_id: String::new(),
                 block: Block {
                     base: 3100,
@@ -1006,7 +1006,7 @@ mod tests {
             crate::alloc::Entry {
                 base,
                 size,
-                id: "reporting_platform_a3f19c22".into(),
+                id: "web_app_a3f19c22".into(),
                 path_as_seen: as_seen.to_string_lossy().into_owned(),
                 repo_key: "/repo/.git".into(),
                 repo_root: "/repo".into(),
@@ -1029,12 +1029,12 @@ mod tests {
         let td = TempDir::new("pane-hook-lock");
         let state = td.child_dir("state");
         let checkouts = td.child_dir("checkouts");
-        td.child_dir("checkouts/art-902");
+        td.child_dir("checkouts/feature-a");
         let link = td.join("home-link");
         std::os::unix::fs::symlink(&checkouts, &link).unwrap();
 
         // What Herdr reports, versus what the pane's own `getcwd` answers.
-        let as_seen = link.join("art-902");
+        let as_seen = link.join("feature-a");
         let cwd = std::fs::canonicalize(&as_seen).unwrap();
         assert_ne!(
             cwd, as_seen,
@@ -1088,12 +1088,12 @@ mod tests {
         let td = TempDir::new("pane-hook-key");
         let state = td.child_dir("state");
         let checkouts = td.child_dir("checkouts");
-        td.child_dir("checkouts/art-902");
+        td.child_dir("checkouts/feature-a");
         let link = td.join("home-link");
         std::os::unix::fs::symlink(&checkouts, &link).unwrap();
 
         // What Herdr reports, versus what the pane's own `getcwd` answers.
-        let as_seen = link.join("art-902");
+        let as_seen = link.join("feature-a");
         let cwd = std::fs::canonicalize(&as_seen).unwrap();
         assert_ne!(
             cwd, as_seen,
@@ -1158,12 +1158,12 @@ mod tests {
         let td = TempDir::new("pane-wait-key");
         let state = td.child_dir("state");
         let checkouts = td.child_dir("checkouts");
-        td.child_dir("checkouts/art-902");
+        td.child_dir("checkouts/feature-a");
         let link = td.join("home-link");
         std::os::unix::fs::symlink(&checkouts, &link).unwrap();
 
         // What Herdr reports, versus what the pane's own `getcwd` answers.
-        let as_seen = link.join("art-902");
+        let as_seen = link.join("feature-a");
         let cwd = std::fs::canonicalize(&as_seen).unwrap();
         assert_ne!(
             cwd, as_seen,

@@ -65,7 +65,7 @@ dev = "pnpm dev"
 That's the whole adoption cost. No scripts directory, no `.env`, no `chmod`.
 
 ```
-herdr worktree create --branch art-902
+herdr worktree create --branch feature-a
 ```
 
 The worktree gets ports `3100`–`3101`. Create another and it gets `3102`–`3103`.
@@ -766,7 +766,7 @@ all.
 a hook can have waited a long time, so before it destroys anything it re-checks
 what is under that worktree's path: the checkout, the copy of your teardown
 script, and the ledger entry. If a worktree has been created at that same path in
-the meantime — removing `art-902` and creating it again at the same path is
+the meantime — removing `feature-a` and creating it again at the same path is
 enough — everything keyed on the path now describes the *new* one, and running
 the old teardown would stop the stack that just came up and hand its ports away.
 So it stops, says so, and leaves the staged copy for the worktree that holds the

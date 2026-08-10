@@ -148,7 +148,7 @@ accepted — linking a directory without it fails with `plugin_manifest_not_foun
 and `plugin.toml` / `manifest.toml` / `herdr.toml` are all rejected.
 
 ```toml
-id = "ai.artu.paddock"          # ASCII letters, digits, dot, colon, underscore, hyphen
+id = "paddock"                 # ASCII letters, digits, dot, colon, underscore, hyphen
 name = "paddock"
 version = "0.1.0"
 min_herdr_version = "0.8.0"
@@ -243,7 +243,7 @@ action id would make that string ambiguous.
 
 That decides the plugin id. paddock's actions are bare (`run`, `1`…`9`, `open`,
 `forward`, `shell`, `status`, `logs`, `setup`, `teardown`) and the plugin id is
-the bare `paddock` rather than a reverse-DNS `ai.artu.paddock`, because that is
+the bare `paddock` rather than a reverse-DNS `com.example.paddock`, because that is
 the only id under which the name a user binds is `paddock.run`. Both the
 qualified `herdr plugin action invoke paddock.run` and the explicit
 `invoke run --plugin paddock` resolve.
@@ -844,14 +844,14 @@ which is the correct location for remote sessions (§8).
 {
   "version": 1,
   "blocks": {
-    "/Users/alex/.herdr/worktrees/art-902": {
+    "/Users/you/.herdr/worktrees/feature-a": {
       "base": 3110,
       "size": 10,
-      "id": "reporting_platform_a3f19c22",
-      "path_as_seen": "/Users/alex/.herdr/worktrees/art-902",
-      "repo_key": "/Users/alex/Projects/artu-ai/reporting-platform/.git",
-      "repo_root": "/Users/alex/Projects/artu-ai/reporting-platform",
-      "branch": "art-902-human-review-gate",
+      "id": "web_app_a3f19c22",
+      "path_as_seen": "/Users/you/.herdr/worktrees/feature-a",
+      "repo_key": "/Users/you/Projects/example-org/web-app/.git",
+      "repo_root": "/Users/you/Projects/example-org/web-app",
+      "branch": "feature-a-human-review-gate",
       "claimed_at": "2026-08-08T11:48:00Z"
     }
   }
@@ -1655,7 +1655,7 @@ command = "paddock.run"
 One static `[[panes]]` entrypoint, parameterised by env:
 
 ```
-herdr plugin pane open --plugin ai.artu.paddock --entrypoint runner \
+herdr plugin pane open --plugin paddock --entrypoint runner \
   --placement <from .paddock.toml, default split> \
   --cwd <worktree> \
   --env PADDOCK_SCRIPT=<name>
@@ -2135,10 +2135,10 @@ that `herdr plugin install` will overwrite.
 
 ---
 
-## 11. Reference migration: `artu-ai/reporting-platform`
+## 11. Reference migration: a repo on Conductor
 
-The first consumer, currently on Conductor. Its `.conductor/settings.toml` maps
-across cleanly.
+Worked through against the first repo to adopt paddock, which came from
+Conductor. Its `.conductor/settings.toml` maps across cleanly.
 
 | Conductor | paddock |
 |---|---|
@@ -2178,7 +2178,7 @@ existing workspace's generated config and port signature. Either keep
 `.conductor` for continuity or plan the cutover; do not change it by accident.
 
 This migration is **not** part of paddock's repo. paddock ships generic; the
-reporting-platform changes land there.
+adopting repo's changes land there.
 
 ---
 

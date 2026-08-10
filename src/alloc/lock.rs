@@ -916,7 +916,7 @@ mod tests {
     #[test]
     fn an_owner_older_than_any_hook_stops_being_believed() {
         let td = TempDir::new("lock-recycled");
-        let wt = td.child_dir("art-902");
+        let wt = td.child_dir("feature-a");
         let dir = td.join(&format!("wt.{}.lock.d", worktree_lock_key(&wt)));
         plant(&dir, process::id() as i32, "recycled");
         age_by(&dir, HOLDER_TRUSTED_FOR + Duration::from_secs(60));
@@ -947,7 +947,7 @@ mod tests {
     #[test]
     fn a_holder_past_the_trust_bound_keeps_its_lock_by_saying_it_is_there() {
         let td = TempDir::new("lock-heartbeat");
-        let wt = td.child_dir("art-902");
+        let wt = td.child_dir("feature-a");
         let dir = td.join(&format!("wt.{}.lock.d", worktree_lock_key(&wt)));
 
         let g = worktree_lock(td.path(), &wt, 1_000).unwrap();
@@ -1043,7 +1043,7 @@ mod tests {
     #[test]
     fn a_removal_with_no_hook_breaks_a_directory_that_names_nobody() {
         let td = TempDir::new("lock-no-hook-ownerless");
-        let wt = td.child_dir("art-902");
+        let wt = td.child_dir("feature-a");
         let dir = td.join(&format!("wt.{}.lock.d", worktree_lock_key(&wt)));
         fs::create_dir_all(&dir).unwrap();
         age_by(&dir, STALE_AFTER + Duration::from_secs(1));
@@ -1059,7 +1059,7 @@ mod tests {
     #[test]
     fn a_pane_stops_waiting_on_a_directory_that_never_got_an_owner() {
         let td = TempDir::new("lock-pane-ownerless");
-        let wt = td.child_dir("art-902");
+        let wt = td.child_dir("feature-a");
         let dir = td.join(&format!("wt.{}.lock.d", worktree_lock_key(&wt)));
         fs::create_dir_all(&dir).unwrap();
         assert_eq!(
@@ -1161,7 +1161,7 @@ mod tests {
     #[test]
     fn the_worktree_key_is_lexical_and_survives_the_directory_disappearing() {
         let td = TempDir::new("lock-key");
-        let wt = td.child_dir("art-902");
+        let wt = td.child_dir("feature-a");
 
         let while_present = worktree_lock_key(&wt);
         fs::remove_dir_all(&wt).unwrap();
@@ -1235,7 +1235,7 @@ mod tests {
     #[test]
     fn the_worktree_lock_lives_at_the_wt_key_path() {
         let td = TempDir::new("lock-wt");
-        let wt = td.child_dir("art-902");
+        let wt = td.child_dir("feature-a");
         let g = worktree_lock(td.path(), &wt, 1_000).unwrap();
         assert_eq!(
             g.path(),
@@ -1252,7 +1252,7 @@ mod tests {
     #[test]
     fn a_worktree_reads_busy_only_while_a_live_holder_has_its_lock() {
         let td = TempDir::new("lock-busy");
-        let wt = td.child_dir("art-902");
+        let wt = td.child_dir("feature-a");
         let dir = td.join(&format!("wt.{}.lock.d", worktree_lock_key(&wt)));
         assert!(!worktree_is_busy(td.path(), &wt));
 
