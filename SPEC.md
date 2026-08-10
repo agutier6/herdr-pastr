@@ -1308,8 +1308,8 @@ that worktree's own `removed`.
 
 **Once the lock is held, nothing read before the wait is evidence any more.** A
 removal can sit behind a setup for a repo's whole `timeout_ms`, and every key in
-this section is the worktree path, so
-`herdr worktree remove art-902 && herdr worktree create art-902` leaves the
+this section is the worktree path, so a `herdr worktree remove` followed by a
+create that lands on that same path leaves the
 ledger entry, the staged copy and the lock all reading as the old worktree's
 while describing the new one. Run blind, that tears down a stack whose setup has
 just finished and hands a live worktree's ports to the next claim. So a removal

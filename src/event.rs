@@ -1130,8 +1130,8 @@ enum StandDown {
 /// once the worktree lock is held.
 ///
 /// Two things can change during a wait as long as a setup hook. The checkout can
-/// come back: `herdr worktree remove art-902 && herdr worktree create art-902`
-/// recreates it at the same lexical path, and that path is every key in this
+/// come back: a `herdr worktree remove` and then a create landing on the same
+/// lexical path recreates it, and that path is every key in this
 /// module — the ledger entry, the staged copy and the lock all read as the old
 /// worktree's while describing the new one, so a removal that did not look would
 /// run `docker compose down -v` against the setup that just finished and then
@@ -2514,7 +2514,7 @@ mod tests {
         assert!(log.contains("left for the worktree"), "{log}");
     }
 
-    /// `herdr worktree remove art-902 && herdr worktree create art-902`: every
+    /// A removal, then a create landing on the same path: every
     /// key here is the lexical path, so the new worktree's entry, staged copy and
     /// lock all read as the old one's while the removal waits behind the setup
     /// hook.
@@ -2843,7 +2843,7 @@ mod tests {
         );
     }
 
-    /// `herdr worktree remove art-902 && herdr worktree create art-902`, with the
+    /// A removal, then a create at the same path, with the
     /// create's `git worktree add` landing before the removal is routed:
     /// `Discovery` finds a config, so the removal comes here rather than to
     /// [`release_orphan`], and then waits out the new worktree's setup hook.
