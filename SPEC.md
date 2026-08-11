@@ -2318,6 +2318,9 @@ Recorded so they are not silently re-litigated:
   `PATH`, and lists OSC 52 as roadmap rather than shipped — so nobody has
   established whether Herdr passes that escape through. Both paths are open;
   neither is needed yet.
+- **Clickable urls that run a script.** Measured working and still declined;
+  §17.1 records what fired, what did not, and the three reasons a printed button
+  is not the product. Revisit only if Herdr grows chrome a plugin can draw in.
 - **Publishing to the marketplace** — tag the repo `herdr-plugin` when it works.
 
 ---
@@ -2467,3 +2470,202 @@ The methodological lesson for §2: a schema tells you the *shape* of a request,
 never which combinations are legal, never what a field means before it is known,
 and never how long after a call its effect is observable. Everything in §2 that
 came from `herdr api schema --json` alone needed a second source.
+
+---
+
+## 17. The board
+
+A pane paddock owns, showing one worktree's block, scripts, links and hook state,
+where the scripts can be run by clicking them. §7's action set reaches everything
+paddock does, but only through a key the user has bound; the board is the surface
+that shows what is there without being asked.
+
+### 17.1 Why a pane, and not clickable text
+
+Herdr's plugin API has one pointer affordance: `[[link_handlers]]`, which routes a
+Ctrl+click on a terminal URL to an action. It was measured end to end against
+`herdr 0.8.0` on macOS before this section was written, because a working button
+printed into any pane would have been far cheaper than a TUI.
+
+| Form clicked | Result |
+|---|---|
+| plain `https://…`, unclaimed by any handler | opens the browser — detection and the Ctrl modifier both work |
+| plain `https://…`, claimed | **handler fires**, action runs, no browser |
+| plain `paddock://run/dev` | nothing; a custom scheme is never detected |
+| OSC 8 hyperlink over `paddock://run/dev` | nothing; wrapping does not rescue the scheme |
+| OSC 8 hyperlink over `https://…`, claimed | **handler fires**, and the row renders as `▶ Run dev` with the url hidden |
+
+So it works, and the label can be anything. Three things ruled it out as the
+product anyway:
+
+- **Nothing holds still.** Herdr gives a plugin no persistent chrome — no toolbar,
+  no status bar, and §9's sidebar tokens are display-only. A button exists only
+  in scrollback, so the first line a dev server logs pushes it out of view.
+- **The pattern is a machine-wide claim.** A handler matches text in *any* pane,
+  and agents print urls. Anything paddock claims, an agent can also emit.
+- **Mouse-only, with no fallback.** There is no keybinding for "open the link
+  under the cursor"; a terminal that eats Ctrl+click loses the feature outright.
+
+A pane app has none of those problems, and gets the mouse anyway. Herdr's own
+configuration says so, of `ui.mouse_capture`, which defaults to on:
+
+> Capture mouse input for Herdr's mouse UI. […] Pane apps like lazygit and btop
+> can still receive mouse when they request it.
+
+That sentence is the whole reason this section exists. A pane that enables mouse
+reporting is handed real clicks, and it stays where it was put.
+
+**Unresolved, and to settle before any click runs a command:** one Ctrl+click on
+the OSC 8 row produced *two* handler invocations bearing the same timestamp. It
+may have been a double-click. If a single click can fire twice, every click path
+in the board needs to be idempotent or debounced — two `dev` servers racing for
+one port block is exactly the failure §5 exists to prevent.
+
+### 17.2 The frame
+
+```
+┌ paddock · feature-a · 3100–3101 ────────────────────── setup ok · 2m ago ┐
+│                                                                          │
+│  ▶ dev          pnpm dev                                                 │
+│  ▶ test         pnpm test                                                │
+│  ▶ migrate      pnpm db:migrate                                          │
+│                                                                          │
+│  ◆ web          http://localhost:3100                          ready     │
+│  ◆ api          http://localhost:3101                          waiting   │
+│                                                                          │
+│  ⚙ setup        ✕ teardown        ⟳ refresh        ≡ logs                │
+└ ↑↓ select · enter run · click anything · q close ────────────────────────┘
+```
+
+- The header is identity, never guessed: the worktree label Herdr reported, the
+  block from the ledger, and the outcome of the last hook run with its age.
+- Scripts come from `[scripts]` in declaration order — the same order §7.1's
+  positional accelerators use, so `▶` row three and `paddock.3` are the same
+  thing. A board that ordered them differently would make the accelerators lie.
+- Links carry §7.5's readiness, which the board polls rather than watches; a link
+  with no declared port shows no state rather than a guess.
+- The footer names the input map, because a pane with no chrome has nowhere else
+  to put it.
+
+### 17.3 Opening, closing, and where it lands
+
+Modelled on `persiyanov/herdr-reviewr`, which solved this shape already:
+
+- One `[[panes]]` entrypoint execing the board binary, as §7.2 does for scripts.
+- Three actions — `paddock.board` (toggle), and open/close — with
+  `contexts = ["pane", "workspace"]`, each shelling to `herdr/board.sh`.
+- `[[events]] on = "worktree.created"` auto-opens it, gated by plugin config.
+  §3.1 holds without extra work: a repo that declares no `.paddock.toml` never
+  reaches the event body, so no board opens.
+- Placement is configurable and defaults to a right `split`. §16's row 4 governs
+  the call: `split` and `zoomed` require `target_pane_id`, only `tab` takes
+  `workspace_id`, and overlay/popup take neither.
+
+Two details taken from reviewr rather than rediscovered:
+
+- **Toggle finds the existing board before opening one**, across any tab and any
+  placement in that workspace, and focuses it. Otherwise a second toggle silently
+  opens a second board.
+- **Close uses plain `herdr pane close`, not `plugin pane close`**, and a `tab`
+  placement is renamed after opening, because Herdr otherwise labels the new tab
+  with a bare index.
+
+### 17.4 Input
+
+Keyboard is the contract; mouse is an accelerator over the same rows. Every mouse
+action must have a keyboard equivalent, so the board still works in a terminal
+that will not deliver clicks — the failure that killed §17.1's alternative.
+
+| | |
+|---|---|
+| `↑` `↓` `k` `j` | move the selection |
+| `enter` | activate the selected row |
+| `1`…`9` | activate row N, matching §7.1's accelerators |
+| `r` | re-read state now |
+| `q`, `esc` | close the board |
+| click | activate the row under the pointer |
+
+Mouse reporting is requested at start and **released on every exit path**,
+including panic. §17.7's binary does not unwind, so an `Drop` guard is not a
+restoration path; the hook that restores the terminal has to be explicit.
+
+### 17.5 Where the state comes from
+
+The board is a **reader**. It never claims, never releases, never takes the ledger
+lock, and never takes the worktree lock. This is not a simplification — a pane
+that holds a lock blocks every lifecycle event for its worktree for as long as it
+is open, which is a defect this project has already shipped once and fixed.
+
+State is `alloc::lookup` for the entry, `config::load` for the declarations, and
+§7.5's `connect` probe for link readiness. Nothing pushes: the board re-reads on
+`r`, on activation of any row, and on a timer that stats the ledger's mtime and
+does nothing when it has not moved.
+
+A worktree with no entry yet — setup still running — renders as that, not as an
+error. So does a `.paddock.toml` that fails to parse: `ctx.cfg_error` already
+carries the message, and the board shows it in place of the script list.
+
+### 17.6 Running something from the board
+
+Activation does not run the command in the board's own pane. It calls the same
+`herdr plugin pane open` path §7.2 already uses, so the script lands in its own
+pane with §6's environment, and the board stays where it is.
+
+The board therefore holds no port, spawns no long-lived child, and has nothing to
+clean up when its pane closes. `setup` and `teardown` rows route through §7.1's
+existing actions, which take the worktree lock around the hook and release it
+before pausing — the board must not reimplement that.
+
+### 17.7 A second binary
+
+`bin/paddock` runs on every worktree event for **every repo on the machine**
+(§3.1), which is why §3.2 builds it `opt-level = "z"` with six dependencies. The
+board needs `ratatui` and a real terminal stack, and that does not belong on that
+path. The board is a separate binary, built from the same crate behind a feature
+so the hook binary never links it.
+
+Adopting reviewr's stack has three consequences that are decisions, not details:
+
+- **The toolchain floor moves.** reviewr is edition 2024, `rust-version` 1.97,
+  with a pinned `rust-toolchain.toml`. paddock is edition 2021 / 1.74, which will
+  not build it.
+- **`panic = "abort"` and a TUI disagree.** A panic must leave raw mode and mouse
+  tracking behind it or it strands the pane. `set_hook` still fires under `abort`,
+  but nothing unwinds, so restoration cannot be a destructor.
+- **`unsafe_code = "forbid"`** and clippy `pedantic`, as reviewr sets them.
+
+### 17.8 Failure modes
+
+| | |
+|---|---|
+| Board open when the worktree is removed | the entry and the checkout both go; the board says the worktree is gone and stops polling rather than showing a block that was reallocated |
+| Two boards for one worktree | harmless — both are readers — but toggle focuses the existing one rather than opening the second |
+| A script activated twice in quick succession | the second activation is refused while the first pane is still opening (§17.1's unresolved double-fire) |
+| Panic in the render loop | the explicit hook restores the terminal, then aborts; the pane closes rather than becoming an unusable raw-mode surface |
+| Terminal too small to draw the frame | render what fits, truncate on width, and never wrap a row into a click target that no longer matches its label |
+
+### 17.9 Testing
+
+§12's rules hold: no test may need a terminal, a mouse, or a human.
+
+- **Rendering** is a pure function from a state struct to a buffer, asserted as
+  text. `ratatui`'s `TestBackend` gives this directly.
+- **Input** is a pure map from an event to an intent, tested without a screen —
+  reviewr's `keymap.rs` is 331 lines against a 4,180-line `app.rs` for exactly
+  this reason.
+- **Hit-testing** is a pure function from a click position and a layout to a row,
+  which is the only part of the mouse path worth testing and the only part that
+  can be.
+- The state reader is tested against a fixture state directory, as §12 already
+  does for every other reader.
+
+### 17.10 Not in the first board
+
+- Editing anything. The board reads `.paddock.toml`; it does not write it.
+- Streaming a script's output into the board. Scripts get their own pane (§17.6);
+  a board that also multiplexes output is a terminal multiplexer, and Herdr is
+  already that.
+- Tabs. The frame above is one view. Conductor's Setup/Run/Terminal split is
+  worth revisiting once there is something to put behind the tabs.
+- Any push channel. There is no event paddock can subscribe to for "your block
+  changed"; §17.5's mtime poll is the whole mechanism until there is.
